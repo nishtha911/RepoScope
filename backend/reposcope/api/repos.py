@@ -2,9 +2,11 @@
 import re
 import hashlib
 from typing import Annotated, Literal
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.orm import aliased
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
+from pydantic import BaseModel
 
 from reposcope.contracts.api import (
     AskRequest, AskResponse, AskTimings, FeedbackRequest, FeedbackResponse,
@@ -18,6 +20,8 @@ from reposcope.contracts.pr_report import PRImpactReport
 from reposcope.contracts.vocabulary import Direction, EdgeKind, SymbolKind
 from typing import get_args
 from reposcope.db.session import SessionLocal
+from reposcope.ingestion.index_preparation import INDEX_VERSION
+from reposcope.jobs.queue import enqueue_job
 from reposcope.models import (
     Edge,
     File,
@@ -27,23 +31,111 @@ from reposcope.models import (
     Symbol,
 )
 
+from reposcope.retrieval.search_service import (
+    run_repository_search, SearchNotFoundError, SearchNotReadyError, SearchResultError,
+)
+from reposcope.retrieval.vector import EmbeddingIndexMismatchError
+from reposcope.retrieval.gemini_embeddings import (
+    EmbeddingAuthenticationError, EmbeddingConfigurationError, EmbeddingQuotaError,
+    EmbeddingTransportError, GeminiEmbeddingError,
+)
+
+from reposcope.rag.qa_service import (
+    answer_question, QuestionInputError, QuestionNotFoundError,
+    QuestionNotReadyError, QuestionContextError,
+)
+from reposcope.rag.validator import CitationValidationError
+from reposcope.integrations.llm import (
+    LLMConfigurationError, LLMUnavailable, LLMOutputError, LLMError,
+)
+
 router = APIRouter(tags=["repositories"])
 PathID = Annotated[int, Path(gt=0)]
 
 
+class RepositoryPickerItem(BaseModel):
+    id: int
+    name: str
+
+
+@router.get("/repos", response_model=list[RepositoryPickerItem])
+def list_repositories() -> list[RepositoryPickerItem]:
+    with SessionLocal() as session:
+        rows = session.execute(
+            select(RepositoryRecord.id, RepositoryRecord.full_name)
+            .order_by(func.lower(RepositoryRecord.full_name), RepositoryRecord.id)
+        ).all()
+        return [RepositoryPickerItem(id=repo_id, name=name) for repo_id, name in rows]
+
+
 @router.post("/repos", status_code=status.HTTP_202_ACCEPTED, response_model=RegisterRepoResponse)
 def register_repo(payload: RegisterRepoRequest) -> RegisterRepoResponse:
+    # Request validation already restricts URLs to credential-free github.com HTTPS.
+    parts = str(payload.url).rstrip("/").split("/")[-2:]
+    owner, repository_name = parts
+    if repository_name.endswith(".git"):
+        repository_name = repository_name[:-4]
+    if (len(owner) > 39 or not 1 <= len(repository_name) <= 100
+            or repository_name in {".", ".."}):
+        raise HTTPException(status_code=422, detail="Unsupported GitHub repository name")
+    full_name = f"{owner}/{repository_name}".lower()
+    canonical_url = f"https://github.com/{full_name}"
+    lock_key = int.from_bytes(hashlib.sha256(full_name.encode()).digest()[:8],
+                              byteorder="big", signed=True)
+
     with SessionLocal.begin() as session:
-        existing = session.scalar(
-            select(RepositoryRecord).where(RepositoryRecord.remote_url == str(payload.url))
-        )
-        if existing:
-            return RegisterRepoResponse(repo_id=existing.id, status="pending", message="Repository is already registered")
-        name = str(payload.url).rstrip("/").split("/")[-2:]
-        record = RepositoryRecord(full_name="/".join(name), remote_url=str(payload.url))
-        session.add(record)
-        session.flush()
-        return RegisterRepoResponse(repo_id=record.id, status="pending", message="Repository registered")
+        # PostgreSQL-only registration: serialize canonical URL variants across
+        # API replicas. The transaction releases this advisory lock automatically.
+        session.execute(text("SET LOCAL lock_timeout = '5s'"))
+        session.execute(text("SET LOCAL statement_timeout = '15s'"))
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+        matches = session.scalars(select(RepositoryRecord).where(or_(
+            func.lower(RepositoryRecord.full_name) == full_name,
+            func.lower(func.rtrim(RepositoryRecord.remote_url, "/")).in_(
+                [canonical_url, canonical_url + ".git"]),
+        )).with_for_update()).all()
+        if len(matches) > 1:
+            raise HTTPException(status_code=409, detail="Duplicate repository records require review")
+        if matches:
+            record = matches[0]
+            existing_url = record.remote_url.rstrip("/")
+            if existing_url.endswith(".git"):
+                existing_url = existing_url[:-4]
+            if existing_url.lower() != canonical_url:
+                raise HTTPException(status_code=409, detail="Existing repository URL requires review")
+        else:
+            record = RepositoryRecord(full_name=full_name, remote_url=canonical_url)
+            session.add(record)
+            session.flush()
+
+        ready = session.scalar(select(RepositorySnapshot.id).where(
+            RepositorySnapshot.repository_id == record.id,
+            RepositorySnapshot.status == "ready").limit(1))
+        if ready is not None:
+            return RegisterRepoResponse(repo_id=record.id, status="pending",
+                message="Repository is already indexed; fetch repository details for its current state")
+
+        file_count = session.scalar(select(func.count(File.id)).where(File.repository_id == record.id))
+        if file_count:
+            raise HTTPException(status_code=409,
+                detail="Repository has existing files without a ready index; review before ingestion")
+        active = session.execute(text("""
+            SELECT id, status FROM ingestion_jobs
+            WHERE repository_id=:repo AND status IN ('queued', 'running')
+            ORDER BY id LIMIT 1
+        """), {"repo": record.id}).mappings().one_or_none()
+        if active is not None:
+            return RegisterRepoResponse(repo_id=record.id, status="pending",
+                message=f"Ingestion job {active['id']} is {active['status']}; fetch repository details for progress")
+
+        job_id = enqueue_job(session, record.id, f"register:{INDEX_VERSION}", max_attempts=3)
+        job_status = session.execute(text("SELECT status FROM ingestion_jobs WHERE id=:id"),
+                                     {"id": job_id}).scalar_one()
+        if job_status not in {"queued", "running"}:
+            raise HTTPException(status_code=409,
+                detail="Previous ingestion job is terminal; review it before requesting a retry")
+        return RegisterRepoResponse(repo_id=record.id, status="pending",
+            message=f"Repository registered; ingestion job {job_id} is {job_status}")
 
 
 @router.get("/repos/{repo_id}", response_model=RepositoryResponse)
@@ -67,7 +159,8 @@ def get_repo(repo_id: PathID) -> RepositoryResponse:
             default_branch="main", status=snapshot.status if snapshot else "pending",
             head_sha=snapshot.commit_sha if snapshot else None,
             snapshot_id=snapshot.id if snapshot else None,
-            symbol_count=symbol_count or 0, file_count=file_count or 0,
+            symbol_count=(symbol_count or 0) if snapshot else None,
+            file_count=(file_count or 0) if snapshot else None,
         )
 
 
@@ -96,27 +189,70 @@ def get_symbols(
 
 @router.post("/repos/{repo_id}/search", response_model=SearchResponse)
 def search_repo(repo_id: PathID, payload: SearchRequest) -> SearchResponse:
-    with SessionLocal() as session:
-        pattern = f"%{payload.q.strip()}%"
-        rows = session.execute(
-            select(Symbol, File.path).join(File, Symbol.file_id == File.id)
-            .where(File.repository_id == repo_id)
-            .where(or_(Symbol.name.ilike(pattern), Symbol.qualname.ilike(pattern), File.path.ilike(pattern)))
-            .limit(100)
-        ).all()
-        return SearchResponse(query=payload.q, hits=[
-            SearchHit(symbol_id=s.id, name=s.qualname or s.name, score=1.0,
-                file_path=path, snippet=f"{s.name} ({s.kind})")
-            for s, path in rows
-        ])
+    try:
+        with SessionLocal() as session:
+            return run_repository_search(session, repo_id=repo_id,
+                query=payload.q, mode=payload.mode, limit=10)
+    except SearchNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except (SearchNotReadyError, EmbeddingIndexMismatchError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except EmbeddingQuotaError:
+        raise HTTPException(status_code=503,
+            detail="Embedding provider quota is unavailable; try again later or use lexical search") from None
+    except (EmbeddingAuthenticationError, EmbeddingConfigurationError):
+        raise HTTPException(status_code=503,
+            detail="Embedding provider is not configured or accessible") from None
+    except EmbeddingTransportError:
+        raise HTTPException(status_code=503,
+            detail="Embedding provider is temporarily unreachable; try again later or use lexical search") from None
+    except GeminiEmbeddingError:
+        raise HTTPException(status_code=502,
+            detail="Embedding provider returned an unusable response") from None
+    except SearchResultError:
+        raise HTTPException(status_code=500,
+            detail="Indexed search metadata is inconsistent") from None
 
 
 @router.post("/repos/{repo_id}/ask", response_model=AskResponse)
-def ask_repo(repo_id: PathID, payload: AskRequest) -> AskResponse:
-    raise HTTPException(
-        status_code=501,
-        detail="Repository Q&A is unavailable until retrieval and synthesis services are configured.",
-    )
+async def ask_repo(repo_id: PathID, payload: AskRequest) -> AskResponse:
+    try:
+        result = await answer_question(SessionLocal, repo_id, payload.question)
+        return result.response
+    except QuestionInputError:
+        raise HTTPException(status_code=422,
+            detail="Question must contain 1..4096 characters") from None
+    except QuestionNotFoundError:
+        raise HTTPException(status_code=404, detail="Repository was not found") from None
+    except QuestionNotReadyError:
+        raise HTTPException(status_code=409, detail="Repository index is not ready") from None
+    except EmbeddingIndexMismatchError:
+        raise HTTPException(status_code=409,
+            detail="Q&A requires a compatible Gemini index; explicit migration is required") from None
+    except QuestionContextError:
+        raise HTTPException(status_code=409,
+            detail="Verified source context could not be assembled for this snapshot") from None
+    except EmbeddingQuotaError:
+        raise HTTPException(status_code=503,
+            detail="Embedding provider quota is unavailable; try again later") from None
+    except EmbeddingTransportError:
+        raise HTTPException(status_code=503,
+            detail="Embedding provider is temporarily unreachable") from None
+    except (EmbeddingAuthenticationError, EmbeddingConfigurationError, LLMConfigurationError):
+        raise HTTPException(status_code=503,
+            detail="Q&A provider configuration is unavailable") from None
+    except LLMUnavailable:
+        raise HTTPException(status_code=503,
+            detail="Answer-generation provider is temporarily unavailable") from None
+    except (CitationValidationError, LLMOutputError):
+        raise HTTPException(status_code=502,
+            detail="Generated answer failed evidence or output validation; no answer was returned") from None
+    except GeminiEmbeddingError:
+        raise HTTPException(status_code=502,
+            detail="Embedding provider returned an unusable response") from None
+    except LLMError:
+        raise HTTPException(status_code=502,
+            detail="Answer-generation request failed") from None
 
 
 @router.post("/repos/{repo_id}/pr-impact", response_model=PRImpactReport)
@@ -293,23 +429,36 @@ def get_symbol_neighbors(
     direction: Annotated[Direction, Query(alias="dir")] = "out",
     types: Annotated[str, Query(max_length=200)] = "",
 ) -> NeighborsResponse:
+    allowed = tuple(get_args(EdgeKind))
     selected = [part.strip() for part in types.split(",")] if types else []
-    if any(kind not in get_args(EdgeKind) for kind in selected):
+    if any(kind not in allowed for kind in selected):
         raise HTTPException(status_code=422, detail="types must be comma-separated allowed edge kinds")
+    requested = tuple(selected) if selected else allowed
+    anchor = aliased(Symbol)
+    anchor_file = aliased(File)
+    neighbor_file = aliased(File)
+    anchor_id = Edge.source_symbol_id if direction == "out" else Edge.target_symbol_id
+    neighbor_id = Edge.target_symbol_id if direction == "out" else Edge.source_symbol_id
     with SessionLocal() as session:
         statement = (
             select(Edge, Symbol)
-            .join(Symbol, Symbol.id == (Edge.target_symbol_id if direction == "in" else Edge.source_symbol_id))
-            .where((Edge.target_symbol_id if direction == "in" else Edge.source_symbol_id) == symbol_id)
+            .join(Symbol, Symbol.id == neighbor_id)
+            .join(anchor, anchor.id == anchor_id)
+            .join(anchor_file, anchor_file.id == anchor.file_id)
+            .join(neighbor_file, neighbor_file.id == Symbol.file_id)
+            .where(anchor.id == symbol_id,
+                   anchor_file.repository_id == neighbor_file.repository_id,
+                   Edge.kind.in_(requested))
+            .order_by(Edge.id, Symbol.id)
         )
-        if selected:
-            statement = statement.where(Edge.kind.in_(selected))
         rows = session.execute(statement).all()
         return NeighborsResponse(neighbors=[
             Neighbor(symbol_id=s.id, name=s.qualname or s.name,
                 relationship_type=edge.kind, confidence=edge.confidence,
                 direction=direction)
-            for edge, s in rows
+            # Also enforce the public vocabulary at serialization. CONTAINS
+            # remains stored internally; it is not renamed to another relation.
+            for edge, s in rows if edge.kind in requested
         ])
 
 

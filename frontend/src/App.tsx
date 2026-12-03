@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 
 import GlobalSearch from './components/GlobalSearch';
 import CodeViewerDemo from './components/CodeViewerDemo';
@@ -8,14 +8,27 @@ import CodebaseChat from './components/CodebaseChat';
 import Footer from './components/Footer';
 import AppNav, { type Tab } from './components/AppNav';
 
-const API_BASE = 'http://localhost:8000/api';
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '');
 
-const mockRepos = [
-  {
-    id: 1,
-    name: 'nishtha911/RepoScope',
-  },
-];
+type PickerRepo = { id: number; name: string };
+type RegistrationResult = { repo_id: number; message: string };
+const repositoryQueryKey = ['repositories', API_BASE];
+const selectionKey = `reposcope:selected-repo:${API_BASE}`;
+
+async function fetchRepositories(): Promise<PickerRepo[]> {
+  const response = await fetch(`${API_BASE}/repos`);
+  if (!response.ok) throw new Error(`Could not load repositories (${response.status}).`);
+  return response.json();
+}
+
+function readRepoSelection(): number | null {
+  try {
+    const id = Number(window.localStorage.getItem(selectionKey));
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+  } catch {
+    return null;
+  }
+}
 
 const recentPRImpacts = [
   {
@@ -71,7 +84,7 @@ async function fetchHealth() {
   return response.json();
 }
 
-async function registerRepo(url: string) {
+async function registerRepo(url: string): Promise<RegistrationResult> {
   const response = await fetch(`${API_BASE}/repos`, {
     method: 'POST',
     headers: {
@@ -92,12 +105,13 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<Tab>('OVERVIEW');
-  const [selectedRepoId, setSelectedRepoId] = useState(1);
+  const [preferredRepoId, setSelectedRepoId] = useState(readRepoSelection);
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState('');
   const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
   const [isRegistering, setIsRegistering] = useState(false);
   const [newRepoUrl, setNewRepoUrl] = useState('');
-  const [inspectedSymbolId, setInspectedSymbolId] = useState<number>(101);
+  const [inspectedSymbolId, setInspectedSymbolId] = useState<number | null>(null);
 
   // Global Bauhaus keyboard shortcuts (Cmd/Ctrl + K for search, / for chat)
   useEffect(() => {
@@ -120,9 +134,24 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  const selectedRepo =
-    mockRepos.find((repo) => repo.id === selectedRepoId) ??
-    mockRepos[0]!;
+  const repoList = useQuery({
+    queryKey: repositoryQueryKey,
+    queryFn: fetchRepositories,
+    enabled: !offlinePreview,
+    retry: false,
+  });
+  const repos = repoList.data ?? [];
+  const selectedRepo = offlinePreview ? null :
+    repos.find((repo) => repo.id === preferredRepoId) ?? repos[0] ?? null;
+  const selectedRepoId = selectedRepo?.id;
+
+  function selectRepository(id: number) {
+    setSelectedRepoId(id);
+    setSearchQuery('');
+    setSearchLatencyMs(null);
+    setInspectedSymbolId(null);
+    try { window.localStorage.setItem(selectionKey, String(id)); } catch { /* Optional persistence. */ }
+  }
 
   const {
     data: healthData,
@@ -138,10 +167,12 @@ export default function App() {
 
   const registerMutation = useMutation({
     mutationFn: registerRepo,
-    onSuccess: () => {
+    onSuccess: (result) => {
+      selectRepository(result.repo_id);
+      void queryClient.invalidateQueries({ queryKey: repositoryQueryKey });
       setIsRegistering(false);
       setNewRepoUrl('');
-      setToast('Repository registration accepted. Indexing will begin in the backend.');
+      setToast(result.message);
     },
     onError: (error: Error) => {
       setToast(error.message);
@@ -261,12 +292,9 @@ export default function App() {
           </label>
           <select
             id="target-repository"
-            value={selectedRepoId}
-            onChange={(event) => {
-              setSelectedRepoId(Number(event.target.value));
-              setSearchQuery('');
-              setSearchLatencyMs(null);
-            }}
+            value={selectedRepoId ?? ''}
+            disabled={offlinePreview || repos.length === 0}
+            onChange={(event) => selectRepository(Number(event.target.value))}
             style={{
               border: 'none',
               background: 'transparent',
@@ -277,7 +305,8 @@ export default function App() {
               color: '#ffffff',
             }}
           >
-            {mockRepos.map((repo) => (
+            {!selectedRepo && <option value="">{offlinePreview ? 'Offline preview' : repoList.isPending ? 'Loading repositories…' : repoList.isError ? 'Repositories unavailable' : 'No registered repositories'}</option>}
+            {!offlinePreview && repos.map((repo) => (
               <option key={repo.id} value={repo.id} style={{ color: '#000000', background: '#ffffff' }}>
                 {repo.name}
               </option>
@@ -561,6 +590,19 @@ export default function App() {
           : '◎ API mode — health, registration, and symbol search use live HTTP requests. Dashboard metrics are illustrative fixtures.'}
       </div>
 
+      {!offlinePreview && (
+        <section aria-label="Staging authentication" style={{ padding: '12px 32px', background: '#eff6ff', borderBottom: '1px solid #bfdbfe' }}>
+          <p style={{ margin: 0, fontSize: '0.85rem' }}>
+            <a href={`${API_BASE}/staging-login`} style={{ color: '#1d4ed8', textDecoration: 'underline' }}>
+              Sign in to the staging API
+            </a>
+            {' '}before using search or chat. Enter your staging credentials in the browser prompt,
+            then use the browser Back button to return here. API health does not verify sign-in.
+            Dashboard examples remain synthetic; live answers use server-provided evidence only.
+          </p>
+        </section>
+      )}
+
       {/* NAVIGATION */}
       <AppNav activeTab={activeTab} onTabChange={setActiveTab} />
 
@@ -641,9 +683,9 @@ export default function App() {
                 className="bauhaus-border-r"
                 style={{ padding: '32px', minWidth: 0 }}
               >
-                <GlobalSearch
+                {selectedRepo ? <GlobalSearch
                   key={`${selectedRepoId}-${offlinePreview}`}
-                  repoId={selectedRepoId}
+                  repoId={selectedRepo.id}
                   repoName={selectedRepo.name}
                   query={searchQuery}
                   onQueryChange={setSearchQuery}
@@ -654,7 +696,11 @@ export default function App() {
                     setActiveTab('GRAPH');
                   }}
                   onLatencyChange={setSearchLatencyMs}
-                />
+                /> : !offlinePreview && (
+                  <p role="status">{repoList.isError ? repoList.error.message : repoList.isPending ? 'Loading repositories…' : 'Register a repository to search its code.'}
+                    {repoList.isError && <button type="button" onClick={() => void repoList.refetch()}>Retry</button>}
+                  </p>
+                )}
 
                 {/* ILLUSTRATIVE FILE TREE */}
                 <section style={{ marginTop: '36px' }}>
@@ -935,11 +981,17 @@ export default function App() {
           </>
         )}
 
+        {activeTab === 'GRAPH' && (!selectedRepo || inspectedSymbolId === null) && (
+          <p role="status" style={{ padding: '32px' }}>Select a symbol from the repository search results.</p>
+        )}
+        {activeTab === 'RAG' && !selectedRepo && (
+          <p role="status" style={{ padding: '32px' }}>Select a registered repository to use codebase chat.</p>
+        )}
         {/* SYMBOL DETAIL & NEIGHBORHOOD VIEWER */}
-        {activeTab === 'GRAPH' && (
+        {activeTab === 'GRAPH' && selectedRepo && inspectedSymbolId !== null && (
           <SymbolDetail
             symbolId={inspectedSymbolId}
-            repoId={selectedRepoId}
+            repoId={selectedRepo.id}
             repoName={selectedRepo.name}
             offlinePreview={offlinePreview}
             apiBase={API_BASE}
@@ -1000,9 +1052,10 @@ export default function App() {
         )}
 
         {/* RAG CODEBASE CHAT */}
-        {activeTab === 'RAG' && (
+        {activeTab === 'RAG' && selectedRepo && (
           <CodebaseChat
-            repoId={selectedRepoId}
+                  key={`${selectedRepoId}-${offlinePreview}`}
+            repoId={selectedRepo.id}
             repoName={selectedRepo.name}
             apiBase={API_BASE}
             offlinePreview={offlinePreview}
