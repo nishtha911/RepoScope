@@ -21,7 +21,7 @@
   "rewrites": [
     {
       "source": "/api/:path*",
-      "destination": "https://reposcope-api.onrender.com/api/:path*"
+      "destination": "https://reposcope-api-lyrs.onrender.com/api/:path*"
     },
     {
       "source": "/(.*)",
