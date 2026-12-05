@@ -20,12 +20,12 @@
   ],
   "rewrites": [
     {
-      "source": "/api/staging-login",
-      "destination": "https://reposcope-staging.onrender.com/api/repos/33"
+      "source": "/api/:path*",
+      "destination": "https://reposcope-api.onrender.com/api/:path*"
     },
     {
-      "source": "/api/:path*",
-      "destination": "https://reposcope-staging.onrender.com/api/:path*"
+      "source": "/(.*)",
+      "destination": "/index.html"
     }
   ]
 }

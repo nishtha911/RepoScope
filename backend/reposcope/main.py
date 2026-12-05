@@ -1,3 +1,4 @@
+import os
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -15,10 +16,21 @@ from reposcope.contracts.api import ErrorDetail, ErrorResponse
 
 app = FastAPI(title="RepoScope API", version="1.0")
 
-# --- CORS (Vite dev server) ---
+# --- CORS ---
+# Keep local development origins by default. Production must provide the
+# Vercel origin explicitly through CORS_ORIGINS (comma-separated).
+_configured_origins = [
+    origin.strip()
+    for origin in os.getenv("CORS_ORIGINS", "").split(",")
+    if origin.strip()
+]
+_cors_origins = _configured_origins or [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
