@@ -6,6 +6,7 @@ read at request time, never placed in URLs, and never included in our errors.
 import math
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -114,12 +115,14 @@ def _request(client, key, text, task_type):
 
 
 def embed_texts(texts: list[str], batch_size: int = 32) -> list[list[float]]:
-    """Sequential document requests; preserve input order and normalize outputs.
+    """Embed documents concurrently with bounded provider pressure.
 
     batch_size is retained for compatibility and validation. It is not a
     provider-side batch size: each text uses the already verified embedContent
-    endpoint. At most two attempts are made per text; partial results are not
-    returned if a later request fails. Quota usage may include retried requests.
+    endpoint. Requests run in a small bounded pool and ``executor.map`` keeps
+    results in input order. At most two attempts are made per text; partial
+    results are not returned if a later request fails. Quota usage may include
+    retried requests.
     """
     if not isinstance(texts, list):
         raise TypeError("texts must be a list")
@@ -132,8 +135,21 @@ def embed_texts(texts: list[str], batch_size: int = 32) -> list[list[float]]:
     if not texts:
         return []
     key = _api_key()
-    with _new_client() as client:
-        return [_request(client, key, text, "RETRIEVAL_DOCUMENT") for text in texts]
+    try:
+        concurrency = int(os.getenv("GEMINI_EMBEDDING_CONCURRENCY", "8"))
+    except ValueError:
+        raise EmbeddingConfigurationError("GEMINI_EMBEDDING_CONCURRENCY must be an integer") from None
+    if not 1 <= concurrency <= 16:
+        raise EmbeddingConfigurationError("GEMINI_EMBEDDING_CONCURRENCY must be between 1 and 16")
+
+    def embed_one(text: str) -> list[float]:
+        # Clients are intentionally scoped to a worker thread. This avoids
+        # sharing mutable httpx client state while still overlapping requests.
+        with _new_client() as client:
+            return _request(client, key, text, "RETRIEVAL_DOCUMENT")
+
+    with ThreadPoolExecutor(max_workers=min(concurrency, len(texts))) as executor:
+        return list(executor.map(embed_one, texts))
 
 
 def embed_query(query: str) -> list[float]:
