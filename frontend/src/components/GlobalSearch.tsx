@@ -9,8 +9,8 @@ import type {
   SearchHit,
   SearchMode,
 } from '../api/search';
-import { fixtureSearchHits } from '../fixtures/search';
 import { useDebouncedValue } from '../hooks/useDebouncedValue';
+import { fixtureSearchHits } from '../fixtures/search';
 import './GlobalSearch.css';
 
 interface Props {
@@ -71,7 +71,7 @@ export default function GlobalSearch({
         signal,
         apiBase,
       }),
-    enabled: !offlinePreview && ready,
+    enabled: ready && !offlinePreview,
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -82,16 +82,14 @@ export default function GlobalSearch({
   let latencyMs = 0;
 
   if (offlinePreview) {
-    if (trimmedQuery.length > 0) {
-      allHits = fixtureSearchHits.filter((hit) => {
-        const q = trimmedQuery.toLowerCase();
-        return (
-          hit.name.toLowerCase().includes(q) ||
-          hit.file_path.toLowerCase().includes(q) ||
-          hit.snippet.toLowerCase().includes(q)
-        );
-      });
-      latencyMs = 18; // Synthetic baseline latency for offline fixtures
+    if (debouncedQuery.length > 0) {
+      allHits = fixtureSearchHits.filter(
+        (h) =>
+          h.name.toLowerCase().includes(debouncedQuery.toLowerCase()) ||
+          h.file_path.toLowerCase().includes(debouncedQuery.toLowerCase()) ||
+          h.snippet.toLowerCase().includes(debouncedQuery.toLowerCase()),
+      );
+      latencyMs = 12;
     }
   } else if (searchQuery.data) {
     allHits = searchQuery.data.hits;
@@ -137,7 +135,7 @@ export default function GlobalSearch({
         <h2 id={`${inputId}-title`}>GLOBAL CODEBASE SEARCH</h2>
 
         <span className="global-search__badge">
-          {offlinePreview ? 'OFFLINE FIXTURE' : 'POST /api/repos/{id}/search'}
+          {offlinePreview ? 'OFFLINE FIXTURE' : 'POST /api/repos/:id/search'}
         </span>
       </header>
 
@@ -182,7 +180,6 @@ export default function GlobalSearch({
             id={`${inputId}-mode`}
             value={mode}
             onChange={(e) => setMode(e.target.value as SearchMode)}
-            disabled={offlinePreview}
           >
             <option value="hybrid">Hybrid (RRF Fusion)</option>
             <option value="lexical">Lexical (BM25)</option>
@@ -262,7 +259,9 @@ export default function GlobalSearch({
         <div role="alert" className="global-search__error">
           <h3>SEARCH FAILED</h3>
           <p>
-            {error instanceof Error ? error.message : 'Unknown search error'}
+            {error instanceof SearchApiError && error.status === 429
+              ? `Search is temporarily rate limited${error.retryAfterSeconds ? `; retry in ${error.retryAfterSeconds}s.` : '.'}`
+              : error instanceof Error ? error.message : 'Unknown search error'}
             {error instanceof SearchApiError ? ` [${error.code}]` : ''}
           </p>
 

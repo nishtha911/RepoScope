@@ -45,21 +45,26 @@ Do not describe unexecuted tests as passed.
 - Filesystem checks are not an atomic defense against concurrent
   directory replacement.
 
-## Not implemented by this workflow
+## End-to-end application workflow
 
-- Repository-registration integration.
-- Background job creation or execution.
-- Database persistence.
-- Symbol parsing, graph construction, or indexing.
-- Retrieval, embeddings, or LLM processing.
-- A complete safety audit of the scanner.
+The synchronous clone-and-scan function above is also used by the production
+registration path through the PostgreSQL-backed ingestion queue. `POST /api/repos`
+validates and canonicalizes the GitHub URL, creates or reuses the
+repository record, and enqueues an ingestion job. The worker claims the job,
+clones the repository, prepares the Python index, and atomically publishes the
+snapshot, files, symbols, chunks, and edges. Search, Q&A, and PR analysis only
+read published snapshots.
 
-Repository registration remains mock-only and must not claim to enqueue
-a real ingestion job.
+The queue and worker require a configured PostgreSQL database and a private
+service workspace. The local synchronous workflow remains useful for isolated
+tests; it is not itself a replacement for the queued application path.
+
+Still outside this workflow are non-Python language parsing, production
+deployment operations, and the historical 30-PR impact evaluation dataset.
 
 ## Milestone wording
 
-Minimal synchronous clone-to-scan workflow implemented.
-Its integration test must pass before calling the workflow verified.
-
-This is not end-to-end application ingestion.
+Minimal synchronous clone-to-scan workflow and its queued application
+integration are implemented. The integration tests cover the clone/scan
+workflow and the staging queue/publishing boundaries; deployment-specific
+verification still depends on the configured database and service runtime.

@@ -1,11 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import type { ChatMessage } from '../types/chat';
-import { askRepo } from '../api/ask';
-import {
-  initialChatMessages,
-  sampleStarterPrompts,
-  fixturePromptResponses,
-} from '../fixtures/chat';
+import type { ChatMessage, CitationEvidence, AskTimings } from '../types/chat';
 import MarkdownRenderer from './MarkdownRenderer';
 import './CodebaseChat.css';
 
@@ -17,35 +11,18 @@ interface Props {
   onSelectSymbol?: (symbolId: number) => void;
 }
 
-function pickFixtureResponse(query: string) {
-  const q = query.toLowerCase();
-  if (q.includes('resolver') || q.includes('ast') || q.includes('pass')) {
-    return fixturePromptResponses.resolver;
-  }
-  if (q.includes('rrf') || q.includes('search') || q.includes('fusion') || q.includes('hybrid')) {
-    return fixturePromptResponses.search;
-  }
-  if (q.includes('evidence') || q.includes('gap') || q.includes('pack') || q.includes('citation')) {
-    return fixturePromptResponses.evidence;
-  }
-  return fixturePromptResponses.default;
-}
-
 export const CodebaseChat: React.FC<Props> = ({
   repoId,
   repoName,
-  apiBase = '/api',
-  offlinePreview = false,
+  apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
   onSelectSymbol,
 }) => {
-  const [messages, setMessages] = useState<ChatMessage[]>(offlinePreview ? initialChatMessages : []);
-  const [messageGaps, setMessageGaps] = useState<Record<string, string[]>>({});
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputValue, setInputValue] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [expandedDrawers, setExpandedDrawers] = useState<Record<string, boolean>>({});
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const streamIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // Auto-scroll to bottom of messages container
@@ -60,9 +37,6 @@ export const CodebaseChat: React.FC<Props> = ({
   // Clean up streaming on unmount
   useEffect(() => {
     return () => {
-      if (streamIntervalRef.current) {
-        clearInterval(streamIntervalRef.current);
-      }
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
@@ -77,10 +51,6 @@ export const CodebaseChat: React.FC<Props> = ({
   };
 
   const handleStopGeneration = useCallback(() => {
-    if (streamIntervalRef.current) {
-      clearInterval(streamIntervalRef.current);
-      streamIntervalRef.current = null;
-    }
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
@@ -96,10 +66,9 @@ export const CodebaseChat: React.FC<Props> = ({
 
   const handleClearChat = useCallback(() => {
     handleStopGeneration();
-    setMessages(offlinePreview ? initialChatMessages : []);
-    setMessageGaps({});
+    setMessages([]);
     setExpandedDrawers({});
-  }, [handleStopGeneration, offlinePreview]);
+  }, [handleStopGeneration]);
 
   const executeSendMessage = useCallback(
     async (queryText: string) => {
@@ -130,69 +99,60 @@ export const CodebaseChat: React.FC<Props> = ({
       setInputValue('');
       setIsGenerating(true);
 
-      if (offlinePreview) {
-        // Offline preview mode: Realistic simulated token streaming
-        const target = pickFixtureResponse(trimmed);
-        const fullText = target.content;
-        // Split words to stream tokens
-        const words = fullText.split(' ');
-        let currentWordIndex = 0;
-        let accumulatedText = '';
-
-        streamIntervalRef.current = setInterval(() => {
-          if (currentWordIndex >= words.length) {
-            if (streamIntervalRef.current) {
-              clearInterval(streamIntervalRef.current);
-              streamIntervalRef.current = null;
-            }
-            setIsGenerating(false);
-            setMessages((prev) =>
-              prev.map((msg) =>
-                msg.id === assistantMessageId
-                  ? {
-                      ...msg,
-                      content: fullText,
-                      isStreaming: false,
-                      citations: target.citations,
-                      latencyMs: target.latencyMs,
-                    }
-                  : msg,
-              ),
-            );
-          } else {
-            // Stream 2 words per tick for high realism
-            const nextChunk =
-              words.slice(currentWordIndex, currentWordIndex + 2).join(' ') + ' ';
-            accumulatedText += nextChunk;
-            currentWordIndex += 2;
-
-            setMessages((prev) =>
-              prev.map((msg) =>
-                msg.id === assistantMessageId
-                  ? {
-                      ...msg,
-                      content: accumulatedText,
-                      citations: target.citations,
-                    }
-                  : msg,
-              ),
-            );
-          }
-        }, 40);
-      } else {
-        // Online mode: Connect to API
+      {
         const controller = new AbortController();
         abortControllerRef.current = controller;
         const startTime = performance.now();
 
         try {
-          const data = await askRepo({
-            repoId, question: trimmed, apiBase, signal: controller.signal,
+          const response = await fetch(`${apiBase}/repos/${repoId}/ask`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: trimmed }),
+            signal: controller.signal,
           });
+
           const elapsed = Math.round(performance.now() - startTime);
-          const content = data.answer;
-          const citations = data.citations;
-          setMessageGaps((previous) => ({ ...previous, [assistantMessageId]: data.gaps }));
+
+          if (!response.ok) {
+            throw new Error(
+              `API returned status ${response.status}: ${response.statusText}`,
+            );
+          }
+
+          const data = await response.json() as {
+            answer?: string;
+            content?: string;
+            citations?: Record<string, CitationEvidence>;
+            evidence?: Array<{
+              evidence_id: string;
+              file_path: string;
+              start_line: number;
+              end_line: number;
+              text: string;
+              symbol_id?: number;
+            }>;
+            timings?: AskTimings;
+          };
+          const content = data.answer ?? data.content ?? 'No response generated.';
+
+          // Map evidence array → citation record (evidence_id → CitationEvidence)
+          const citations: Record<string, CitationEvidence> = data.citations ?? {};
+          if (data.evidence && Object.keys(citations).length === 0) {
+            for (const ev of data.evidence) {
+              citations[ev.evidence_id] = {
+                evidence_id: ev.evidence_id,
+                name: ev.file_path,
+                file_path: ev.file_path,
+                start_line: ev.start_line,
+                end_line: ev.end_line,
+                snippet: ev.text,
+                kind: 'function',
+                symbol_id: ev.symbol_id,
+                origin: 'seed',
+              };
+            }
+          }
 
           setMessages((prev) =>
             prev.map((msg) =>
@@ -203,6 +163,7 @@ export const CodebaseChat: React.FC<Props> = ({
                     isStreaming: false,
                     citations,
                     latencyMs: elapsed,
+                    timings: data.timings,
                   }
                 : msg,
             ),
@@ -220,7 +181,7 @@ export const CodebaseChat: React.FC<Props> = ({
               msg.id === assistantMessageId
                 ? {
                     ...msg,
-                    content: `⚠️ **Failed to generate answer from server**: ${errorMessage}\n\nYou can switch to **OFFLINE PREVIEW** mode in the header to interact with pre-indexed graph evidence and simulated streaming responses.`,
+                    content: `**Request failed:** ${errorMessage}`,
                     isStreaming: false,
                     error: errorMessage,
                   }
@@ -233,7 +194,7 @@ export const CodebaseChat: React.FC<Props> = ({
         }
       }
     },
-    [apiBase, isGenerating, offlinePreview, repoId],
+    [apiBase, isGenerating, repoId],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -250,11 +211,9 @@ export const CodebaseChat: React.FC<Props> = ({
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
           <h2 className="codebase-chat__title">CODEBASE CHAT // GRAPHRAG</h2>
           <span
-            className={`codebase-chat__badge ${
-              offlinePreview ? 'codebase-chat__badge--offline' : ''
-            }`}
+            className="codebase-chat__badge"
           >
-            {offlinePreview ? 'OFFLINE FIXTURE STREAM' : 'POST /api/repos/{id}/ask'}
+            POST /api/repos/:id/ask
           </span>
         </div>
 
@@ -337,21 +296,10 @@ export const CodebaseChat: React.FC<Props> = ({
                     )}
                   </div>
 
-                  {!message.isStreaming && (messageGaps[message.id]?.length ?? 0) > 0 && (
-                    <section aria-label="Evidence gaps" style={{ marginTop: '16px', padding: '12px', border: '1px solid #d97706', background: '#fffbeb' }}>
-                      <h4 style={{ margin: '0 0 8px' }}>Evidence gaps</h4>
-                      <ul style={{ margin: 0, paddingLeft: '20px' }}>
-                        {messageGaps[message.id].map((gap, index) => (
-                          <li key={`${message.id}-gap-${index}`}>{gap}</li>
-                        ))}
-                      </ul>
-                    </section>
-                  )}
-
                   {/* STREAMING STATUS BAR & STOP BUTTON */}
                   {message.isStreaming && (
                     <div className="chat-bubble__streaming-bar">
-                      <span>{offlinePreview ? 'SIMULATING FIXTURE RESPONSE…' : 'WAITING FOR SERVER RESPONSE…'}</span>
+                      <span>⚡ GENERATING STREAMING EVIDENCE RESPONSE…</span>
                       <button
                         type="button"
                         className="chat-bubble__stop-btn"
@@ -369,7 +317,7 @@ export const CodebaseChat: React.FC<Props> = ({
                       <div className="chat-bubble__metrics-row">
                         {message.latencyMs !== undefined && (
                           <span>
-                            ⚡ LATENCY: <strong className="chat-bubble__latency-tag">{message.latencyMs}ms</strong>
+                            ⚡ TOTAL: <strong className="chat-bubble__latency-tag">{message.latencyMs}ms</strong>
                           </span>
                         )}
 
@@ -390,6 +338,34 @@ export const CodebaseChat: React.FC<Props> = ({
                           </button>
                         </div>
                       </div>
+
+                      {/* TIMING BREAKDOWN FOOTER */}
+                      {message.timings && (
+                        <div className="chat-bubble__timings" aria-label="Pipeline timing breakdown">
+                          <span className="chat-bubble__timings-label">PIPELINE TIMINGS</span>
+                          <span className="chat-bubble__timing-stage">
+                            <span className="chat-bubble__timing-stage-name">Retrieval</span>
+                            <span className="chat-bubble__timing-stage-value">{message.timings.retrieval_ms}ms</span>
+                          </span>
+                          <span className="chat-bubble__timing-sep" aria-hidden="true">+</span>
+                          <span className="chat-bubble__timing-stage">
+                            <span className="chat-bubble__timing-stage-name">Graph Expansion</span>
+                            <span className="chat-bubble__timing-stage-value">{message.timings.expansion_ms}ms</span>
+                          </span>
+                          <span className="chat-bubble__timing-sep" aria-hidden="true">+</span>
+                          <span className="chat-bubble__timing-stage">
+                            <span className="chat-bubble__timing-stage-name">LLM Synthesis</span>
+                            <span className="chat-bubble__timing-stage-value">{message.timings.synthesis_ms}ms</span>
+                          </span>
+                          <span className="chat-bubble__timing-sep" aria-hidden="true">=</span>
+                          <span className="chat-bubble__timing-stage chat-bubble__timing-stage--total">
+                            <span className="chat-bubble__timing-stage-name">Total</span>
+                            <span className="chat-bubble__timing-stage-value">
+                              {message.timings.retrieval_ms + message.timings.expansion_ms + message.timings.synthesis_ms}ms
+                            </span>
+                          </span>
+                        </div>
+                      )}
 
                       {/* EXPANDABLE REFERENCED EVIDENCE DRAWER */}
                       {hasCitations && (
@@ -457,7 +433,7 @@ export const CodebaseChat: React.FC<Props> = ({
       {/* QUICK PROMPT STARTER CHIPS */}
       <div className="codebase-chat__starters">
         <span className="codebase-chat__starters-label">SUGGESTIONS:</span>
-        {sampleStarterPrompts.map((prompt) => (
+        {['What are the highest-risk symbols?', 'How does the repository index work?', 'Which endpoints have test gaps?'].map((prompt) => (
           <button
             key={prompt}
             type="button"
@@ -485,7 +461,7 @@ export const CodebaseChat: React.FC<Props> = ({
           onKeyDown={handleKeyDown}
           placeholder="Ask a question about symbols, architecture, citations, or endpoints (e.g., 'How does the resolver work?')..."
           rows={3}
-          maxLength={4096}
+          maxLength={4000}
           aria-label="Ask a question about the repository"
         />
 
