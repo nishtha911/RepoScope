@@ -17,7 +17,7 @@ from reposcope.ingestion.scanner import MAX_FILE_SIZE_BYTES, scan_repository
 from reposcope.parsing.python_parser import parse_python
 from reposcope.retrieval.chunker import build_symbol_chunks
 
-from reposcope.retrieval.gemini_embeddings import INDEX_VERSION, EMBEDDING_DIMENSION
+from reposcope.retrieval.embeddings import EMBEDDING_DIMENSION, INDEX_VERSION, get_index_version
 
 
 class IndexPreparationError(RuntimeError):
@@ -245,4 +245,5 @@ def prepare_python_index(
         embeddings=tuple(embeddings), analysis=analysis,
         non_python_file_count=len(scanned) - len(python_files),
         redacted_file_count=redacted_count,
+        index_version=get_index_version(),
     )

@@ -18,6 +18,7 @@ from reposcope.retrieval.vector import EmbeddingIndexMismatchError
 
 @pytest.fixture
 def environment(monkeypatch):
+    monkeypatch.setenv("REPOSCOPE_EMBEDDING_PROVIDER", "gemini")
     session = Mock()
     session.get.return_value = SimpleNamespace(id=33)
     session.scalar.return_value = SimpleNamespace(id=9, status="ready", index_version=INDEX_VERSION)

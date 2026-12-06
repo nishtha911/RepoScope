@@ -239,16 +239,12 @@ def test_registration_response_contract_and_enqueue_arguments(isolated_repositor
     assert session.__exit__.call_args.args == (None, None, None)
 
 
-@pytest.mark.parametrize('path,payload,message', [('/api/repos/1/pr-impact', {'pr_url': 'https://github.com/owner/repo/pull/1'}, 'PR URL analysis is unavailable')])
-def test_unconfigured_features_return_documented_error(path, payload, message, isolated_repository_session):
-    response = client.post(path, json=payload)
-    assert response.status_code == 501, response.text
-    error = response.json()['error']
-    assert error['code'] == 'NOT_IMPLEMENTED'
-    assert error['status'] == 501
-    assert message in error['message']
-    isolated_repository_session.execute.assert_not_called()
-    isolated_repository_session.get.assert_not_called()
+def test_pr_impact_checks_repository_before_analysis(isolated_repository_session):
+    isolated_repository_session.get.side_effect = None
+    isolated_repository_session.get.return_value = None
+    response = client.post('/api/repos/1/pr-impact', json={'pr_url': 'https://github.com/owner/repo/pull/1'})
+    assert response.status_code == 404, response.text
+    assert 'not found' in response.json()['error']['message'].lower()
 
 
 @pytest.mark.parametrize("path", ["/api/repos/999999", "/api/symbols/999999"])

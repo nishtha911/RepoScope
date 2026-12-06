@@ -8,7 +8,12 @@ from sqlalchemy import select
 from reposcope.contracts.api import SearchHit, SearchResponse
 from reposcope.models import File, Repository, RepositorySnapshot, Symbol
 from reposcope.retrieval import pipeline
-from reposcope.retrieval.gemini_embeddings import INDEX_VERSION
+from reposcope.retrieval.embeddings import (
+    EmbeddingConfigurationError,
+    EmbeddingQuotaError,
+    EmbeddingTransportError,
+    get_index_version,
+)
 from reposcope.retrieval.lexical import search_chunks_by_lexical
 from reposcope.retrieval.vector import EmbeddingIndexMismatchError, search_chunks_by_vector
 
@@ -43,14 +48,19 @@ def run_repository_search(session, *, repo_id, query, mode="hybrid", limit=10):
         .order_by(RepositorySnapshot.created_at.desc(), RepositorySnapshot.id.desc()).limit(1))
     if snapshot is None or snapshot.status != "ready":
         raise SearchNotReadyError("Repository index is not ready")
-    if mode != "lexical" and snapshot.index_version != INDEX_VERSION:
+    if mode != "lexical" and snapshot.index_version != get_index_version():
         raise EmbeddingIndexMismatchError(
             "This index uses another embedding policy; use lexical search or explicitly migrate it")
     if not query:
         return SearchResponse(query=query, hits=[])
     if mode == "hybrid":
-        hits = pipeline.search_chunks_hybrid(session, repo_id=repo_id, query=query,
-                                            limit=limit, candidate_limit=max(30, limit))
+        try:
+            hits = pipeline.search_chunks_hybrid(session, repo_id=repo_id, query=query,
+                                                limit=limit, candidate_limit=max(30, limit))
+        except (EmbeddingQuotaError, EmbeddingTransportError, EmbeddingConfigurationError):
+            hits = pipeline.search_chunks_hybrid(session, repo_id=repo_id, query=query,
+                                                limit=limit, candidate_limit=max(30, limit),
+                                                include_vector=False)
         ranked = [(hit.symbol_id, hit.repo_id, hit.text, float(hit.score)) for hit in hits]
     elif mode == "lexical":
         hits = search_chunks_by_lexical(session, repo_id=repo_id, query=query, limit=limit)

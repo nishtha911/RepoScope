@@ -7,6 +7,13 @@
   border: 1px solid var(--border);
 }
 
+.reposcope-pr-submit__tabs {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
 .reposcope-pr-submit label {
   font-size: 11px;
   font-weight: 700;

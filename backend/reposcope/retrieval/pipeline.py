@@ -131,8 +131,9 @@ def search_chunks_hybrid(
     *,
     candidate_limit: int = 30,
     k: int = 60,
+    include_vector: bool = True,
 ) -> list[HybridHit]:
-    """Fuse exact, lexical, and vector chunk rankings.
+    """Fuse exact, lexical, and optionally vector chunk rankings.
 
     Each input ranking must be ordered best-first and use chunk IDs
     from the same repository.
@@ -172,11 +173,15 @@ def search_chunks_hybrid(
         limit=candidate_limit,
     )
 
-    vector_hits = _search_vector_chunks(
-        session,
-        repo_id=repo_id,
-        query=query,
-        limit=candidate_limit,
+    vector_hits = (
+        _search_vector_chunks(
+            session,
+            repo_id=repo_id,
+            query=query,
+            limit=candidate_limit,
+        )
+        if include_vector
+        else []
     )
 
     candidates: dict[int, tuple[int, int, str]] = {}
@@ -228,12 +233,14 @@ def search_chunks_hybrid(
             chunk.text,
         )
 
+    ranked_lists = [
+        [chunk.id for chunk in exact_hits],
+        [hit.chunk_id for hit in lexical_hits],
+    ]
+    if include_vector:
+        ranked_lists.append([chunk.id for chunk in vector_hits])
     fused_hits = reciprocal_rank_fusion(
-        [
-            [chunk.id for chunk in exact_hits],
-            [hit.chunk_id for hit in lexical_hits],
-            [chunk.id for chunk in vector_hits],
-        ],
+        ranked_lists,
         k=k,
         limit=limit,
     )

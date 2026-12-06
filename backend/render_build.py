@@ -67,7 +67,9 @@ def main():
         "('torch','sentence_transformers','fastembed','onnxruntime')); "
         "from reposcope.main import app; "
         "from reposcope.ingestion.index_preparation import INDEX_VERSION; "
+        "from reposcope.retrieval.embeddings import get_index_version; "
         "assert 'gemini-embedding-001' in INDEX_VERSION; "
+        "assert ('gemini-embedding-001' in get_index_version() or 'cf-bge-small-en-v1.5' in get_index_version()); "
         "assert not any(n in sys.modules for n in ('torch','sentence_transformers','fastembed','onnxruntime')); "
         "print('Hosted Gemini API import verified; local embedding runtimes absent')"
     )

@@ -26,10 +26,17 @@ def test_ingestion_and_client_versions_match():
     assert INDEX_VERSION != "python-symbols-bge-small-v1"
 
 
-def test_adapter_exposes_hosted_helpers():
-    assert embeddings.embed_texts.__module__ == gemini_embeddings.__name__
-    assert embeddings.embed_query.__module__ == gemini_embeddings.__name__
-    assert embeddings.MODEL_NAME == "gemini-embedding-001"
+def test_adapter_exposes_hosted_helpers(monkeypatch):
+    monkeypatch.delenv("REPOSCOPE_EMBEDDING_PROVIDER", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("CLOUDFLARE_API_TOKEN", raising=False)
+    assert embeddings.active_provider() == "gemini"
+    assert embeddings.get_index_version() == gemini_embeddings.INDEX_VERSION
+    assert embeddings.get_model_name() == "gemini-embedding-001"
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "cf-account-1234")
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "cf-token-secret")
+    assert embeddings.active_provider() == "cloudflare"
+    assert embeddings.get_model_name() == "@cf/baai/bge-small-en-v1.5"
 
 
 def test_adapter_refuses_local_model():
@@ -65,6 +72,7 @@ def test_no_files_returns_no_hits_without_provider(monkeypatch):
 
 
 def test_compatible_search_scopes_actual_snapshot(monkeypatch):
+    monkeypatch.setenv("REPOSCOPE_EMBEDDING_PROVIDER", "gemini")
     session = session_with([(7, INDEX_VERSION, "ready")])
     provider = Mock(return_value=[1.0] + [0.0] * 383)
     monkeypatch.setattr(embeddings, "embed_query", provider)
@@ -77,7 +85,8 @@ def test_compatible_search_scopes_actual_snapshot(monkeypatch):
     session.commit.assert_not_called()
 
 
-def test_metadata_check_scopes_file_and_snapshot_ownership():
+def test_metadata_check_scopes_file_and_snapshot_ownership(monkeypatch):
+    monkeypatch.setenv("REPOSCOPE_EMBEDDING_PROVIDER", "gemini")
     session = session_with([(7, INDEX_VERSION, "ready")])
     assert vector._compatible_snapshot_id(session, 33) == 7
     sql = str(session.execute.call_args.args[0].compile(dialect=postgresql.dialect()))

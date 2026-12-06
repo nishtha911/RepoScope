@@ -380,6 +380,8 @@ class LLMClient:
                 max_completion_tokens=request.max_output_tokens,
                 response_format=dict(type="json_schema", json_schema=dict(
                     name="reposcope_response", strict=config.strict_schema, schema=schema)))
+            if "gpt-oss" in config.model:
+                body["reasoning_effort"] = "low"
         try:
             async with self._http.stream("POST", url, headers=headers, json=body,
                                          timeout=self.request_timeout, follow_redirects=False) as response:

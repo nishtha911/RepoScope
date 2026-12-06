@@ -26,7 +26,7 @@ class _DraftRecord(BaseModel):
 class CitationSupport(_DraftRecord):
     evidence_id: str = Field(pattern=r"^E[1-9][0-9]*$",
                              description="A source ID from the supplied pack, such as E1")
-    quote: str = Field(min_length=8, max_length=500,
+    quote: str = Field(min_length=8, max_length=2000,
         description="Exact contiguous source excerpt, preserving case, whitespace and punctuation")
 
 

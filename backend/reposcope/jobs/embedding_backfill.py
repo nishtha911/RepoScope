@@ -9,7 +9,7 @@ from sqlalchemy import func, select, text
 
 from reposcope.jobs.queue import ClaimedJob, LeaseLostError, mark_job_succeeded
 from reposcope.models import Chunk, File, Symbol
-from reposcope.retrieval.gemini_embeddings import EMBEDDING_DIMENSION
+from reposcope.retrieval.embeddings import EMBEDDING_DIMENSION, active_provider
 
 
 @dataclass(frozen=True)
@@ -37,24 +37,33 @@ def _env_int(name: str, default: int, *, low: int, high: int) -> int:
     return max(low, min(high, value))
 
 
+def _is_cloudflare() -> bool:
+    return active_provider() == "cloudflare"
+
+
 def _default_stagger_seconds() -> float:
-    return _env_float("REPOSCOPE_EMBED_STAGGER_SECONDS", 4.0, low=0.0, high=60.0)
+    default = 0.1 if _is_cloudflare() else 4.0
+    return _env_float("REPOSCOPE_EMBED_STAGGER_SECONDS", default, low=0.0, high=60.0)
 
 
 def _default_batch_size() -> int:
-    return _env_int("REPOSCOPE_EMBED_BATCH_SIZE", 20, low=1, high=100)
+    default = 50 if _is_cloudflare() else 20
+    return _env_int("REPOSCOPE_EMBED_BATCH_SIZE", default, low=1, high=100)
 
 
 def _default_max_batch_chars() -> int:
-    return _env_int("REPOSCOPE_EMBED_MAX_BATCH_CHARS", 18000, low=1000, high=200000)
+    default = 60000 if _is_cloudflare() else 18000
+    return _env_int("REPOSCOPE_EMBED_MAX_BATCH_CHARS", default, low=1000, high=200000)
 
 
 def _default_max_text_chars() -> int:
-    return _env_int("REPOSCOPE_EMBED_MAX_TEXT_CHARS", 6000, low=500, high=50000)
+    default = 1400 if _is_cloudflare() else 6000
+    return _env_int("REPOSCOPE_EMBED_MAX_TEXT_CHARS", default, low=500, high=50000)
 
 
 def _default_target_chars_per_sec() -> float:
-    return _env_float("REPOSCOPE_EMBED_TARGET_CHARS_PER_SEC", 1100.0, low=100.0, high=50000.0)
+    default = 50000.0 if _is_cloudflare() else 1100.0
+    return _env_float("REPOSCOPE_EMBED_TARGET_CHARS_PER_SEC", default, low=100.0, high=100000.0)
 
 
 def _prepare_embedding_text(body: str, max_chars: int) -> str:

@@ -6,7 +6,7 @@ from reposcope.models.chunk import Chunk
 from reposcope.models.file import File
 from reposcope.models.symbol import Symbol
 from reposcope.models import RepositorySnapshot
-from reposcope.retrieval.gemini_embeddings import INDEX_VERSION
+from reposcope.retrieval.embeddings import get_index_version
 
 
 class EmbeddingIndexMismatchError(RuntimeError):
@@ -31,10 +31,11 @@ def _compatible_snapshot_id(session: Session, repo_id: int) -> int | None:
     if len(rows) != 1:
         raise EmbeddingIndexMismatchError("Repository has mixed snapshot data; explicit migration is required")
     snapshot_id, version, state = rows[0]
+    expected_version = get_index_version()
     if (type(snapshot_id) is not int or snapshot_id <= 0
-            or version != INDEX_VERSION or state != "ready"):
+            or version != expected_version or state != "ready"):
         raise EmbeddingIndexMismatchError(
-            "Repository index is incompatible with Gemini embeddings; explicit migration is required")
+            "Repository index is incompatible with the active embedding provider; explicit migration is required")
     return snapshot_id
 
 

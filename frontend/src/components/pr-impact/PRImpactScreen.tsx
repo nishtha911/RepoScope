@@ -14,7 +14,10 @@ function riskClass(level: string) {
 }
 
 export default function PRImpactScreen({ repoId, onExploreGraph }: Props) {
+  const [inputMode, setInputMode] = useState<'patch' | 'pr_url'>('patch');
   const [patch, setPatch] = useState('');
+  const [prUrl, setPrUrl] = useState('');
+  const [lastSubmittedKey, setLastSubmittedKey] = useState<string | null>(null);
   const [report, setReport] = useState<PRImpactReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -25,9 +28,25 @@ export default function PRImpactScreen({ repoId, onExploreGraph }: Props) {
     setError(null);
     setIsSubmitting(true);
     try {
-      setReport(await analyzePr(repoId, { patch: patch.trim() }));
+      if (inputMode === 'pr_url') {
+        const trimmedUrl = prUrl.trim();
+        setReport(await analyzePr(repoId, { pr_url: trimmedUrl }));
+        setLastSubmittedKey(trimmedUrl);
+      } else {
+        const trimmedPatch = patch.trim();
+        setReport(await analyzePr(repoId, { patch: trimmedPatch }));
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(trimmedPatch),
+        );
+        setLastSubmittedKey(
+          `patch:${Array.from(new Uint8Array(digest))
+            .map((byte) => byte.toString(16).padStart(2, '0'))
+            .join('')}`,
+        );
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Patch analysis failed.');
+      setError(reason instanceof Error ? reason.message : 'PR impact analysis failed.');
     } finally {
       setIsSubmitting(false);
     }
@@ -37,13 +56,7 @@ export default function PRImpactScreen({ repoId, onExploreGraph }: Props) {
     if (!report || feedbackPending) return;
     setFeedbackPending(true);
     try {
-      const digest = await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(patch),
-      );
-      const analysisKey = `patch:${Array.from(new Uint8Array(digest))
-        .map((byte) => byte.toString(16).padStart(2, '0'))
-        .join('')}`;
+      const analysisKey = report.pr_url ?? lastSubmittedKey ?? '';
       await submitPrFeedback(repoId, analysisKey, action);
       setReport({ ...report, feedback: action });
     } catch (reason) {
@@ -53,36 +66,85 @@ export default function PRImpactScreen({ repoId, onExploreGraph }: Props) {
     }
   }
 
+  const canSubmit =
+    inputMode === 'pr_url' ? Boolean(prUrl.trim()) : Boolean(patch.trim());
+
   return (
     <div className="reposcope-pr-screen">
       <header className="reposcope-page-header">
         <div>
-          <span className="reposcope-eyebrow">PR IMPACT // DAY 14</span>
+          <span className="reposcope-eyebrow">PR IMPACT // GRAPH BLAST RADIUS</span>
           <h1 className="reposcope-page-title">Change with confidence.</h1>
           <p className="reposcope-page-subtitle">
-            Paste a unified git patch to analyze its live blast radius against the indexed graph.
+            Paste a unified git patch or enter a GitHub Pull Request URL to trace its multi-hop
+            blast radius, impacted endpoints, and test gaps.
           </p>
         </div>
       </header>
 
       <form className="reposcope-pr-submit" onSubmit={handleAnalyze}>
-        <label htmlFor="patch-input">Unified git patch</label>
-        <textarea
-          id="patch-input"
-          className="bauhaus-input reposcope-pr-submit__textarea"
-          value={patch}
-          onChange={(event) => setPatch(event.target.value)}
-          placeholder="Paste the output of git diff or a provider-generated patch…"
-          required
-          maxLength={1_000_000}
-        />
-        <div className="reposcope-pr-submit__footer">
-          <span>{patch.length.toLocaleString()} / 1,000,000 characters</span>
-          <button type="submit" className="bauhaus-btn-invert" disabled={isSubmitting || !patch.trim()}>
-            {isSubmitting ? <LoaderCircle className="reposcope-spin" size={15} /> : <RotateCw size={15} />}
-            {isSubmitting ? 'ANALYZING…' : 'ANALYZE PATCH'}
+        <div className="reposcope-pr-submit__tabs" role="tablist">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === 'patch'}
+            className={`bauhaus-btn ${inputMode === 'patch' ? 'bauhaus-btn-invert' : ''}`}
+            onClick={() => setInputMode('patch')}
+          >
+            UNIFIED GIT PATCH
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={inputMode === 'pr_url'}
+            className={`bauhaus-btn ${inputMode === 'pr_url' ? 'bauhaus-btn-invert' : ''}`}
+            onClick={() => setInputMode('pr_url')}
+          >
+            GITHUB PR URL
           </button>
         </div>
+
+        {inputMode === 'patch' ? (
+          <>
+            <label htmlFor="patch-input">Unified git patch</label>
+            <textarea
+              id="patch-input"
+              className="bauhaus-input reposcope-pr-submit__textarea"
+              value={patch}
+              onChange={(event) => setPatch(event.target.value)}
+              placeholder="Paste the output of git diff or a provider-generated patch…"
+              required
+              maxLength={1_000_000}
+            />
+            <div className="reposcope-pr-submit__footer">
+              <span>{patch.length.toLocaleString()} / 1,000,000 characters</span>
+              <button type="submit" className="bauhaus-btn-invert" disabled={isSubmitting || !canSubmit}>
+                {isSubmitting ? <LoaderCircle className="reposcope-spin" size={15} /> : <RotateCw size={15} />}
+                {isSubmitting ? 'ANALYZING…' : 'ANALYZE PATCH'}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <label htmlFor="pr-url-input">GitHub Pull Request URL</label>
+            <input
+              id="pr-url-input"
+              type="url"
+              className="bauhaus-input"
+              value={prUrl}
+              onChange={(event) => setPrUrl(event.target.value)}
+              placeholder="https://github.com/owner/repo/pull/123"
+              required
+            />
+            <div className="reposcope-pr-submit__footer">
+              <span>Fetches the PR diff from GitHub for this repository.</span>
+              <button type="submit" className="bauhaus-btn-invert" disabled={isSubmitting || !canSubmit}>
+                {isSubmitting ? <LoaderCircle className="reposcope-spin" size={15} /> : <RotateCw size={15} />}
+                {isSubmitting ? 'ANALYZING…' : 'ANALYZE PR'}
+              </button>
+            </div>
+          </>
+        )}
       </form>
 
       {error && <div className="reposcope-form-error" role="alert"><AlertCircle size={16} /> {error}</div>}

@@ -14,8 +14,35 @@ _RATIONALE_CACHE=MemoryLLMCache(max_entries=256,ttl_seconds=300)
 class DatabaseRecommendationService:
     def read(self,repo_id,snapshot_id,k):
         # Lazy imports preserve /health and API validation without DB configuration.
+        from sqlalchemy import select
         from reposcope.db.session import SessionLocal
-        from reposcope.recommendations.pipeline import read_recommendations
+        from reposcope.models.repository_snapshot import RepositorySnapshot
+        from reposcope.recommendations.pipeline import RecommendationsNotReady, read_recommendations
+        from reposcope.recommendations.snapshot_publisher import publish_snapshot_recommendations
+
+        with SessionLocal() as session:
+            try:
+                return read_recommendations(session,repo_id,snapshot_id=snapshot_id,k=k)
+            except RecommendationsNotReady as exc:
+                if str(exc) != 'Recommendations have not been published for this snapshot':
+                    raise
+
+        with SessionLocal.begin() as write_session:
+            if write_session.get_bind().dialect.name == 'postgresql':
+                write_session.connection(execution_options={'isolation_level': 'REPEATABLE READ'})
+            if snapshot_id is None:
+                snap = write_session.scalar(
+                    select(RepositorySnapshot)
+                    .where(RepositorySnapshot.repository_id == repo_id, RepositorySnapshot.status == 'ready')
+                    .order_by(RepositorySnapshot.id.desc())
+                    .limit(1)
+                )
+            else:
+                snap = write_session.get(RepositorySnapshot, snapshot_id)
+            if snap is None or snap.repository_id != repo_id or snap.status != 'ready':
+                raise RecommendationsNotReady('No ready snapshot')
+            publish_snapshot_recommendations(write_session, repo_id, snap.id)
+
         with SessionLocal() as session:
             return read_recommendations(session,repo_id,snapshot_id=snapshot_id,k=k)
 
