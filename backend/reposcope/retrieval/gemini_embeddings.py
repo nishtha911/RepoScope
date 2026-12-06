@@ -17,6 +17,8 @@ _ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAM
 _BATCH_ENDPOINT = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:batchEmbedContents"
 _MAX_ATTEMPTS = 2
 _MAX_RETRY_DELAY_SECONDS = 10.0
+_BATCH_MAX_ATTEMPTS = 6
+_BATCH_MAX_RETRY_DELAY_SECONDS = 65.0
 _RETRYABLE = {429, 500, 502, 503, 504}
 
 
@@ -127,12 +129,12 @@ def _request_batch(client, key, batch_texts, task_type):
             for text in batch_texts
         ]
     }
-    for attempt in range(_MAX_ATTEMPTS):
+    for attempt in range(_BATCH_MAX_ATTEMPTS):
         try:
             response = client.post(_BATCH_ENDPOINT, headers={"x-goog-api-key": key}, json=payload)
         except httpx.TransportError:
-            if attempt + 1 < _MAX_ATTEMPTS:
-                time.sleep(1.0)
+            if attempt + 1 < _BATCH_MAX_ATTEMPTS:
+                time.sleep(min(2.0 * (2 ** attempt), 30.0))
                 continue
             raise EmbeddingTransportError("Gemini batch embedding transport failed after bounded attempts") from None
         status = response.status_code
@@ -149,12 +151,14 @@ def _request_batch(client, key, batch_texts, task_type):
                 raise EmbeddingResponseError("Malformed Gemini batch embedding response") from None
         if status in {401, 403}:
             raise EmbeddingAuthenticationError("Gemini embedding credentials or project access were rejected")
-        if status in _RETRYABLE and attempt + 1 < _MAX_ATTEMPTS:
+        if status in _RETRYABLE and attempt + 1 < _BATCH_MAX_ATTEMPTS:
+            default_delay = min(5.0 * (2 ** attempt), 60.0) if status == 429 else min(2.0 * (2 ** attempt), 20.0)
             try:
-                delay = float(response.headers.get("Retry-After", "1"))
+                header_delay = float(response.headers.get("Retry-After", str(default_delay)))
+                delay = max(default_delay, header_delay) if math.isfinite(header_delay) else default_delay
             except (TypeError, ValueError):
-                delay = 1.0
-            if math.isfinite(delay) and 0 <= delay <= _MAX_RETRY_DELAY_SECONDS:
+                delay = default_delay
+            if math.isfinite(delay) and 0 <= delay <= _BATCH_MAX_RETRY_DELAY_SECONDS:
                 time.sleep(delay)
                 continue
         if status == 429:
