@@ -32,7 +32,7 @@ services:
       - key: GROQ_INPUT_CHAR_LIMIT
         value: "6000"
       - key: LLM_ALLOW_FALLBACK
-        value: "false"
+        value: "true"
       - key: GROQ_STRICT_SCHEMA
         value: "false"
       - key: GEMINI_EMBEDDING_CONCURRENCY

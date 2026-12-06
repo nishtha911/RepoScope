@@ -145,7 +145,9 @@ class _ValidatedOnlyCache:
 
 
 def _make_llm_client(cache):
-    return LLMClient.from_env(cache=cache, allow_fallback=False, max_attempts=1,
+    # Read LLM_ALLOW_FALLBACK from the deployment environment so Groq can
+    # serve as the synthesis fallback when Gemini is unavailable.
+    return LLMClient.from_env(cache=cache, max_attempts=1,
                               total_timeout=30, request_timeout=20)
 
 
