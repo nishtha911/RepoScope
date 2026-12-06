@@ -10,3 +10,12 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL is missing from the root .env")
+
+# Render and hosted Postgres providers commonly expose the generic
+# ``postgresql://`` form. This project installs psycopg v3, so normalize the
+# driver before SQLAlchemy creates an engine instead of falling through to the
+# unavailable psycopg2 dialect.
+if DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"):]
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgresql://"):]
