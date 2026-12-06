@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -19,6 +20,7 @@ class APIModel(BaseModel):
 
 class RegisterRepoRequest(APIModel):
     url: GitHubRepositoryURL
+    reindex: bool = False
 
 
 class SearchRequest(APIModel):
@@ -51,11 +53,33 @@ class RegisterRepoResponse(APIModel):
     message: str = Field(min_length=1)
 
 
+class RepositoryListItem(APIModel):
+    id: PositiveID
+    url: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    status: str = Field(min_length=1)
+    head_sha: str | None = None
+    snapshot_id: PositiveID | None = None
+    file_count: int = Field(default=0, ge=0)
+    symbol_count: int = Field(default=0, ge=0)
+    indexed_at: datetime | None = None
+    ingestion_job_id: PositiveID | None = None
+    ingestion_status: Literal["queued", "running", "succeeded", "failed"] | None = None
+    ingestion_progress_percent: int = Field(default=0, ge=0, le=100)
+    ingestion_stage: str | None = None
+    ingestion_error: str | None = None
+
+
 class RepositoryResponse(Repository):
     id: PositiveID
     snapshot_id: PositiveID | None
     file_count: int | None = Field(ge=0)
     symbol_count: int | None = Field(ge=0)
+    ingestion_job_id: PositiveID | None = None
+    ingestion_status: Literal["queued", "running", "succeeded", "failed"] | None = None
+    ingestion_progress_percent: int = Field(default=0, ge=0, le=100)
+    ingestion_stage: str | None = None
+    ingestion_error: str | None = None
 
     @model_validator(mode="after")
     def validate_snapshot_context(self) -> Self:

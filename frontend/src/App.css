@@ -1681,18 +1681,40 @@
   min-height: 100vh;
   display: grid;
   place-items: center;
-  padding: 24px;
+  padding: 36px 24px;
   background: var(--canvas);
 }
 
+.reposcope-setup__shell {
+  width: min(100%, 780px);
+  display: grid;
+  gap: 20px;
+}
+
+.reposcope-setup__brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.reposcope-setup__brand .reposcope-eyebrow {
+  margin-bottom: 2px;
+}
+
+.reposcope-setup__brand-caption {
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .reposcope-setup__card {
-  width: min(100%, 620px);
-  padding: clamp(24px, 5vw, 48px);
+  width: 100%;
+  padding: clamp(24px, 4vw, 40px);
   background: var(--surface);
   border: 1px solid var(--border);
 }
 
 .reposcope-setup__card--loading {
+  width: min(100%, 620px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1705,17 +1727,215 @@
   margin-top: 24px;
 }
 
-.reposcope-setup__form label {
+.reposcope-setup__form > label {
   font-size: 11px;
   font-weight: 700;
   letter-spacing: .12em;
   text-transform: uppercase;
 }
 
-.reposcope-setup__form button,
+.reposcope-setup__input-row {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.reposcope-setup__input-row .bauhaus-input {
+  flex: 1 1 auto;
+}
+
+.reposcope-setup__input-row button,
 .reposcope-setup__actions button {
   min-height: 42px;
-  margin-top: 8px;
+}
+
+.reposcope-setup__checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.reposcope-setup__checkbox input {
+  accent-color: var(--ink);
+  cursor: pointer;
+}
+
+.reposcope-setup__list-card {
+  padding: clamp(20px, 3.5vw, 32px);
+}
+
+.reposcope-setup__list-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.reposcope-setup__list-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.reposcope-repo-list {
+  list-style: none;
+  display: grid;
+  gap: 10px;
+}
+
+.reposcope-repo-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  background: var(--canvas);
+  border: 1px solid var(--border);
+}
+
+.reposcope-repo-row__info {
+  min-width: 0;
+  flex: 1;
+}
+
+.reposcope-repo-row__title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reposcope-repo-row__name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.reposcope-repo-row__meta {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.reposcope-repo-row__error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #9e3f36;
+}
+
+.reposcope-repo-row__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.reposcope-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  border: 1px solid var(--border);
+}
+
+.reposcope-status-pill--ready {
+  background: var(--pastel-green);
+  border-color: #9bb89a;
+  color: #1f4d28;
+}
+
+.reposcope-status-pill--running {
+  background: var(--pastel-blue);
+  border-color: #9cb0cc;
+  color: #1d3c63;
+}
+
+.reposcope-status-pill--failed {
+  background: var(--pastel-pink);
+  border-color: #d6a39b;
+  color: #9e3f36;
+}
+
+.reposcope-status-pill--pending {
+  background: var(--beige);
+  color: var(--ink);
+}
+
+.reposcope-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 20px;
+  border: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.reposcope-status-banner--running {
+  background: var(--pastel-blue);
+  border-color: #b0c1d9;
+}
+
+.reposcope-status-banner--failed {
+  background: var(--pastel-pink);
+  border-color: #d6a39b;
+  color: #9e3f36;
+}
+
+.reposcope-sidebar__reindex-btn {
+  margin-top: 10px;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--border);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.reposcope-sidebar__reindex-btn:hover:not(:disabled) {
+  border-color: var(--ink);
+  background: #EFECE3;
+}
+
+.reposcope-sidebar__reindex-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .reposcope-setup__input-row,
+  .reposcope-repo-row,
+  .reposcope-setup__list-header,
+  .reposcope-status-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .reposcope-repo-row__actions {
+    justify-content: flex-end;
+  }
 }
 
 .reposcope-setup__actions {

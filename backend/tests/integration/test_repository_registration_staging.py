@@ -122,7 +122,7 @@ def test_ready_repository_is_not_enqueued_again(fixture):
     assert details.json()["file_count"] == 0
 
 
-def test_terminal_failed_job_requires_explicit_review(fixture):
+def test_terminal_failed_job_can_be_retried_via_registration(fixture):
     client, app, factory, name = fixture
     first = post(client, name)
     assert first.status_code == 202
@@ -130,21 +130,24 @@ def test_terminal_failed_job_requires_explicit_review(fixture):
     with factory.begin() as session:
         session.execute(text("UPDATE ingestion_jobs SET status='failed' WHERE repository_id=:id"), {"id": repo_id})
     response = post(client, name)
-    assert response.status_code == 409, response.text
-    assert len(jobs(factory, repo_id)) == 1
+    assert response.status_code == 202, response.text
+    rows = jobs(factory, repo_id)
+    assert len(rows) == 2 and rows[1]["status"] == "queued"
 
 
-def test_existing_legacy_files_are_not_scheduled_for_replacement(fixture):
+def test_existing_legacy_files_enqueue_replacement_reindex(fixture):
     client, app, factory, name = fixture
     first = post(client, name)
     assert first.status_code == 202
     repo_id = first.json()["repo_id"]
     with factory.begin() as session:
+        session.execute(text("UPDATE ingestion_jobs SET status='failed' WHERE repository_id=:id"), {"id": repo_id})
         session.execute(text("INSERT INTO files(repository_id,path,language) VALUES(:id,'legacy.py','python')"),
                         {"id": repo_id})
     response = post(client, name)
-    assert response.status_code == 409
-    assert len(jobs(factory, repo_id)) == 1
+    assert response.status_code == 202, response.text
+    rows = jobs(factory, repo_id)
+    assert len(rows) == 2 and rows[1]["status"] == "queued"
 
 
 def test_parallel_requests_do_not_duplicate_repository_or_job(fixture):

@@ -8,12 +8,20 @@ from dataclasses import dataclass
 from math import isfinite
 import re
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 
 from reposcope.contracts.parsing import ParsedFile
 from reposcope.ingestion.index_preparation import PreparedPythonIndex
 from reposcope.jobs.queue import ClaimedJob, LeaseLostError, mark_job_succeeded
-from reposcope.models import Chunk, Edge, File, Repository, RepositorySnapshot, Symbol
+from reposcope.models import (
+    Chunk,
+    Edge,
+    File,
+    RecommendationRun,
+    Repository,
+    RepositorySnapshot,
+    Symbol,
+)
 from reposcope.retrieval.chunker import build_symbol_chunks
 
 
@@ -136,6 +144,23 @@ def _verify_replay(session, repo_id, snapshot, files, symbols, signatures, chunk
         raise PublicationConflictError("Stored graph differs from the prepared index")
 
 
+def _clear_existing_repository_index(session, repo_id: int) -> None:
+    """Remove previously indexed graph, chunk, file, and snapshot rows in FK order."""
+    file_ids = select(File.id).where(File.repository_id == repo_id)
+    symbol_ids = select(Symbol.id).where(Symbol.file_id.in_(file_ids))
+    session.execute(
+        delete(Edge).where(
+            Edge.source_symbol_id.in_(symbol_ids) | Edge.target_symbol_id.in_(symbol_ids)
+        )
+    )
+    session.execute(delete(Chunk).where(Chunk.repo_id == repo_id))
+    session.execute(delete(Symbol).where(Symbol.file_id.in_(file_ids)))
+    session.execute(delete(File).where(File.repository_id == repo_id))
+    session.execute(delete(RecommendationRun).where(RecommendationRun.repo_id == repo_id))
+    session.execute(delete(RepositorySnapshot).where(RepositorySnapshot.repository_id == repo_id))
+    session.flush()
+
+
 def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
                            commit_sha: str, session_factory=None) -> PublishedIndex:
     """Own a short transaction; publish and finish the leased job atomically.
@@ -143,13 +168,16 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
     commit_sha must be obtained from the exact private clone used to prepare
     this bundle. This function does not independently prove Git provenance.
     Index versions identify configuration; change them when indexing policy or
-    the embedding model/configuration changes. Historical replacement is not
-    supported. Source/target module-only graph edges cannot fit this schema and
-    are counted as skipped. Endpoint/test detection is NOT added by this function.
+    the embedding model/configuration changes. Explicit reindex jobs
+    (idempotency_key starting with ``reindex:``) safely replace prior indexed
+    records inside this transaction. Source/target module-only graph edges
+    cannot fit this schema and are counted as skipped. Endpoint/test detection
+    is NOT added by this function.
     """
     if not isinstance(commit_sha, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit_sha):
         raise ValueError("commit_sha must be a full lowercase Git object ID")
     files, symbols, signatures, chunks, vectors, edges, skipped = _validate(prepared)
+    allow_replace = job.idempotency_key.startswith("reindex:")
     if session_factory is None:
         from reposcope.db import SessionLocal
         session_factory = SessionLocal
@@ -174,11 +202,17 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
             RepositorySnapshot.repository_id == job.repository_id,
             RepositorySnapshot.commit_sha == commit_sha,
             RepositorySnapshot.index_version == prepared.index_version))
+        reused = False
         if snapshot is not None and snapshot.status == "ready":
-            _verify_replay(session, job.repository_id, snapshot, files, symbols,
-                           signatures, chunks, vectors, edges)
-            reused = True
-        else:
+            try:
+                _verify_replay(session, job.repository_id, snapshot, files, symbols,
+                               signatures, chunks, vectors, edges)
+                reused = True
+            except PublicationConflictError:
+                if not allow_replace:
+                    raise
+                snapshot = None
+        if not reused:
             existing_files = session.scalar(select(func.count()).select_from(File)
                                             .where(File.repository_id == job.repository_id))
             existing_chunks = session.scalar(select(func.count()).select_from(Chunk)
@@ -186,9 +220,12 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
             other_ready = session.scalar(select(RepositorySnapshot.id).where(
                 RepositorySnapshot.repository_id == job.repository_id,
                 RepositorySnapshot.status == "ready").limit(1))
-            if existing_files or existing_chunks or other_ready is not None:
-                raise PublicationConflictError(
-                    "Repository already has indexed data; safe replacement is not implemented")
+            if existing_files or existing_chunks or other_ready is not None or (allow_replace and snapshot is not None):
+                if not allow_replace:
+                    raise PublicationConflictError(
+                        "Repository already has indexed data; safe replacement is not implemented")
+                _clear_existing_repository_index(session, job.repository_id)
+                snapshot = None
             if snapshot is None:
                 snapshot = RepositorySnapshot(repository_id=job.repository_id,
                     commit_sha=commit_sha, index_version=prepared.index_version, status="indexing")

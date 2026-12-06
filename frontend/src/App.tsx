@@ -1,15 +1,16 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, LoaderCircle, Plus, RefreshCw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ArrowRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import Sidebar, { type NavTab } from './components/layout/Sidebar';
 import TopBar from './components/layout/TopBar';
+import LandingPage from './components/LandingPage';
 import RepositoryOverview from './components/overview/RepositoryOverview';
 import PRImpactScreen from './components/pr-impact/PRImpactScreen';
 import GlobalSearch from './components/GlobalSearch';
 import SymbolDetail from './components/SymbolDetail';
 import CodebaseChat from './components/CodebaseChat';
 import RecommendationsBoard from './components/RecommendationsBoard';
-import { getRepository, registerRepository } from './api/repositories';
+import { getRepository, reindexRepository } from './api/repositories';
 import { ApiError } from './api/client';
 import './App.css';
 
@@ -18,61 +19,6 @@ const STORAGE_KEY = 'reposcope.selectedRepositoryId';
 function readStoredRepositoryId(): number | null {
   const value = Number(window.localStorage.getItem(STORAGE_KEY));
   return Number.isSafeInteger(value) && value > 0 ? value : null;
-}
-
-function RepositorySetup({
-  onRegistered,
-}: {
-  onRegistered: (repoId: number) => void;
-}) {
-  const [url, setUrl] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    setIsSubmitting(true);
-    try {
-      const result = await registerRepository(url.trim());
-      window.localStorage.setItem(STORAGE_KEY, String(result.repo_id));
-      onRegistered(result.repo_id);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Repository registration failed.');
-    } finally {
-      setIsSubmitting(false);
-    }
-  }
-
-  return (
-    <main className="reposcope-setup">
-      <div className="reposcope-setup__card">
-        <span className="reposcope-eyebrow">REPOSCOPE // WORKSPACE SETUP</span>
-        <h1 className="reposcope-page-title">Connect a repository.</h1>
-        <p className="reposcope-page-subtitle">
-          Enter a public GitHub repository URL. RepoScope will index it and expose the live
-          graph, search, Q&A, recommendations, and PR analysis workflows.
-        </p>
-        <form className="reposcope-setup__form" onSubmit={handleSubmit}>
-          <label htmlFor="repository-url">GitHub repository URL</label>
-          <input
-            id="repository-url"
-            className="bauhaus-input"
-            type="url"
-            required
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            placeholder="https://github.com/owner/repository"
-          />
-          {error && <p className="reposcope-form-error" role="alert">{error}</p>}
-          <button className="bauhaus-btn-invert" type="submit" disabled={isSubmitting}>
-            {isSubmitting ? <LoaderCircle className="reposcope-spin" size={16} /> : <Plus size={16} />}
-            {isSubmitting ? 'CONNECTING…' : 'CONNECT REPOSITORY'}
-          </button>
-        </form>
-      </div>
-    </main>
-  );
 }
 
 function RepositoryLoading({ message }: { message: string }) {
@@ -87,11 +33,15 @@ function RepositoryLoading({ message }: { message: string }) {
 }
 
 export default function App() {
+  const queryClient = useQueryClient();
   const [activeTab, setActiveTab] = useState<NavTab>('OVERVIEW');
   const [searchQuery, setSearchQuery] = useState('');
   const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
   const [inspectedSymbolId, setInspectedSymbolId] = useState<number | null>(null);
   const [repositoryId, setRepositoryId] = useState<number | null>(() => readStoredRepositoryId());
+  const [reindexNotice, setReindexNotice] = useState<string | null>(null);
+  const [reindexError, setReindexError] = useState<string | null>(null);
+  const previousJobStatusRef = useRef<string | null>(null);
 
   const repositoryQuery = useQuery({
     queryKey: ['repository', repositoryId],
@@ -100,12 +50,47 @@ export default function App() {
     retry: false,
     refetchInterval: (query) => {
       const status = query.state.data?.status;
-      return status === 'pending' || status === 'queued' || status === 'running' ? 3000 : false;
+      const jobStatus = query.state.data?.ingestion_status;
+      return status === 'pending' ||
+        status === 'indexing' ||
+        status === 'queued' ||
+        status === 'running' ||
+        jobStatus === 'queued' ||
+        jobStatus === 'running'
+        ? 3000
+        : false;
     },
   });
 
   const repository = repositoryQuery.data;
   const apiError = repositoryQuery.error;
+
+  const reindexMutation = useMutation({
+    mutationFn: (id: number) => reindexRepository(id),
+    onMutate: () => {
+      setReindexError(null);
+      setReindexNotice(null);
+    },
+    onSuccess: (result, id) => {
+      setReindexNotice(result.message);
+      void queryClient.invalidateQueries({ queryKey: ['repository', id] });
+      void queryClient.invalidateQueries({ queryKey: ['repositories'] });
+    },
+    onError: (err) => {
+      setReindexError(err instanceof Error ? err.message : 'Could not queue repository re-indexing.');
+    },
+  });
+
+  useEffect(() => {
+    const currentJobStatus = repository?.ingestion_status ?? null;
+    const prev = previousJobStatusRef.current;
+    if ((prev === 'queued' || prev === 'running') && currentJobStatus === 'succeeded' && repository) {
+      setReindexNotice(null);
+      void queryClient.invalidateQueries({ queryKey: ['repositories'] });
+      void queryClient.invalidateQueries({ queryKey: ['recommendations', repository.id] });
+    }
+    previousJobStatusRef.current = currentJobStatus;
+  }, [queryClient, repository]);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -143,8 +128,28 @@ export default function App() {
 
   const repoName = useMemo(() => repository?.name ?? 'Repository', [repository]);
 
+  const selectRepository = (id: number) => {
+    window.localStorage.setItem(STORAGE_KEY, String(id));
+    setActiveTab('OVERVIEW');
+    setSearchQuery('');
+    setSearchLatencyMs(null);
+    setInspectedSymbolId(null);
+    setReindexNotice(null);
+    setReindexError(null);
+    previousJobStatusRef.current = null;
+    setRepositoryId(id);
+  };
+
+  const changeRepository = () => {
+    window.localStorage.removeItem(STORAGE_KEY);
+    setReindexNotice(null);
+    setReindexError(null);
+    previousJobStatusRef.current = null;
+    setRepositoryId(null);
+  };
+
   if (repositoryId === null) {
-    return <RepositorySetup onRegistered={setRepositoryId} />;
+    return <LandingPage onSelectRepository={selectRepository} />;
   }
 
   if (repositoryQuery.isPending) {
@@ -167,10 +172,7 @@ export default function App() {
             <button
               type="button"
               className="bauhaus-btn"
-              onClick={() => {
-                window.localStorage.removeItem(STORAGE_KEY);
-                setRepositoryId(null);
-              }}
+              onClick={changeRepository}
             >
               CHOOSE ANOTHER REPOSITORY
             </button>
@@ -180,9 +182,10 @@ export default function App() {
     );
   }
 
-  const changeRepository = () => {
-    window.localStorage.removeItem(STORAGE_KEY);
-    setRepositoryId(null);
+  const triggerReindex = () => {
+    if (!reindexMutation.isPending) {
+      reindexMutation.mutate(repository.id);
+    }
   };
 
   return (
@@ -192,6 +195,8 @@ export default function App() {
         onTabChange={setActiveTab}
         repository={repository}
         onChangeRepository={changeRepository}
+        onReindex={triggerReindex}
+        isReindexing={reindexMutation.isPending}
       />
       <div className="reposcope-main-wrapper">
         <TopBar
@@ -213,6 +218,10 @@ export default function App() {
               }}
               onOpenRecommendations={() => setActiveTab('RECOMMENDATIONS')}
               onOpenSearch={() => setActiveTab('SEARCH')}
+              onReindex={triggerReindex}
+              isReindexing={reindexMutation.isPending}
+              reindexNotice={reindexNotice}
+              reindexError={reindexError}
             />
           )}
           {activeTab === 'PR_IMPACT' && (

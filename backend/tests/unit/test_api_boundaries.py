@@ -163,7 +163,12 @@ def test_database_backed_response_contracts(method, path, payload, model, isolat
     if path == '/api/repos/1':
         session.get.side_effect = None
         session.get.return_value = RepositoryORM(id=1, full_name='owner/repo', remote_url='https://github.com/owner/repo')
-        session.scalar.side_effect = [SimpleNamespace(id=7, status='ready', commit_sha='a' * 40), 1, 1]
+        session.scalar.side_effect = [
+            SimpleNamespace(id=7, status='ready', commit_sha='a' * 40),
+            1,
+            1,
+            SimpleNamespace(id=12, status='succeeded', progress_percent=100, progress_stage='ready', error_message=None),
+        ]
     else:
         row = (SimpleNamespace(kind='CALLS', confidence=0.9), symbol) if path.endswith('/neighbors') else (symbol, 'backend/resolver.py')
         session.execute.side_effect = None

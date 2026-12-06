@@ -21,6 +21,8 @@ class IngestionJob(Base):
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
     leased_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    progress_percent: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    progress_stage: Mapped[str] = mapped_column(String(40), nullable=False, server_default="queued")
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -31,6 +33,7 @@ class IngestionJob(Base):
         CheckConstraint("status IN ('queued', 'running', 'succeeded', 'failed')", name='ck_ingestion_jobs_status'),
         CheckConstraint('attempts >= 0 AND max_attempts > 0 AND attempts <= max_attempts', name='ck_ingestion_jobs_attempts'),
         CheckConstraint("(status = 'running' AND lease_token IS NOT NULL AND leased_until IS NOT NULL) OR (status <> 'running' AND lease_token IS NULL AND leased_until IS NULL)", name='ck_ingestion_jobs_lease'),
+        CheckConstraint('progress_percent >= 0 AND progress_percent <= 100', name='ck_ingestion_jobs_progress'),
         Index("ix_ingestion_jobs_repository_id", "repository_id"),
         Index("ix_ingestion_jobs_ready", "status", "available_at", "id"),
         Index("ix_ingestion_jobs_leased_until", "leased_until"),

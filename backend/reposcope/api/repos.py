@@ -2,17 +2,17 @@
 import re
 import hashlib
 from typing import Annotated, Literal
+from uuid import uuid4
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from fastapi import APIRouter, HTTPException, Path, Query, status
-from pydantic import BaseModel
 
 from reposcope.contracts.api import (
     AskRequest, AskResponse, AskTimings, FeedbackRequest, FeedbackResponse,
     Neighbor, NeighborsResponse, PRImpactRequest, RecommendationItem,
     RecommendationsResponse, RegisterRepoRequest, RegisterRepoResponse,
-    RepositoryResponse, SearchHit, SearchRequest, SearchResponse,
+    RepositoryListItem, RepositoryResponse, SearchHit, SearchRequest, SearchResponse,
     SymbolDetailResponse, SymbolListItem, SymbolListResponse,
 )
 from reposcope.contracts.evidence import Evidence
@@ -25,6 +25,7 @@ from reposcope.jobs.queue import enqueue_job
 from reposcope.models import (
     Edge,
     File,
+    IngestionJob,
     PRImpactFeedback,
     Repository as RepositoryRecord,
     RepositorySnapshot,
@@ -53,25 +54,8 @@ router = APIRouter(tags=["repositories"])
 PathID = Annotated[int, Path(gt=0)]
 
 
-class RepositoryPickerItem(BaseModel):
-    id: int
-    name: str
-
-
-@router.get("/repos", response_model=list[RepositoryPickerItem])
-def list_repositories() -> list[RepositoryPickerItem]:
-    with SessionLocal() as session:
-        rows = session.execute(
-            select(RepositoryRecord.id, RepositoryRecord.full_name)
-            .order_by(func.lower(RepositoryRecord.full_name), RepositoryRecord.id)
-        ).all()
-        return [RepositoryPickerItem(id=repo_id, name=name) for repo_id, name in rows]
-
-
-@router.post("/repos", status_code=status.HTTP_202_ACCEPTED, response_model=RegisterRepoResponse)
-def register_repo(payload: RegisterRepoRequest) -> RegisterRepoResponse:
-    # Request validation already restricts URLs to credential-free github.com HTTPS.
-    parts = str(payload.url).rstrip("/").split("/")[-2:]
+def _canonical_repo_parts(url: str) -> tuple[str, str, int]:
+    parts = str(url).rstrip("/").split("/")[-2:]
     owner, repository_name = parts
     if repository_name.endswith(".git"):
         repository_name = repository_name[:-4]
@@ -82,6 +66,211 @@ def register_repo(payload: RegisterRepoRequest) -> RegisterRepoResponse:
     canonical_url = f"https://github.com/{full_name}"
     lock_key = int.from_bytes(hashlib.sha256(full_name.encode()).digest()[:8],
                               byteorder="big", signed=True)
+    return full_name, canonical_url, lock_key
+
+
+def _normalize_remote_url(url: str) -> str:
+    cleaned = url.rstrip("/")
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+    return cleaned.lower()
+
+
+def _select_canonical_repository(session, matches: list[RepositoryRecord]) -> RepositoryRecord:
+    if len(matches) == 1:
+        return matches[0]
+    ids = [m.id for m in matches]
+    ready_snapshots = {
+        repo_id: snap_id
+        for repo_id, snap_id in session.execute(
+            select(RepositorySnapshot.repository_id, func.max(RepositorySnapshot.id))
+            .where(RepositorySnapshot.repository_id.in_(ids), RepositorySnapshot.status == "ready")
+            .group_by(RepositorySnapshot.repository_id)
+        ).all()
+    }
+    active_jobs = set(session.scalars(
+        select(IngestionJob.repository_id)
+        .where(IngestionJob.repository_id.in_(ids), IngestionJob.status.in_(("queued", "running")))
+    ).all())
+    file_counts = {
+        repo_id: count
+        for repo_id, count in session.execute(
+            select(File.repository_id, func.count(File.id))
+            .where(File.repository_id.in_(ids))
+            .group_by(File.repository_id)
+        ).all()
+    }
+    return max(
+        matches,
+        key=lambda m: (
+            1 if m.id in ready_snapshots else 0,
+            ready_snapshots.get(m.id, 0),
+            1 if m.id in active_jobs else 0,
+            file_counts.get(m.id, 0),
+            -m.id,
+        ),
+    )
+
+
+def _job_progress_fields(snapshot, latest_job) -> dict[str, object]:
+    if latest_job is None:
+        is_ready = snapshot is not None and snapshot.status == "ready"
+        return {
+            "ingestion_job_id": None,
+            "ingestion_status": None,
+            "ingestion_progress_percent": 100 if is_ready else 0,
+            "ingestion_stage": "ready" if is_ready else None,
+            "ingestion_error": None,
+        }
+    raw_pct = getattr(latest_job, "progress_percent", 0) or 0
+    is_ready = snapshot is not None and snapshot.status == "ready"
+    if latest_job.status == "succeeded" or (is_ready and latest_job.status not in {"queued", "running"}):
+        progress_percent = 100
+    elif latest_job.status == "running":
+        progress_percent = raw_pct if raw_pct > 0 else 45
+    else:
+        progress_percent = raw_pct
+    return {
+        "ingestion_job_id": latest_job.id,
+        "ingestion_status": latest_job.status,
+        "ingestion_progress_percent": progress_percent,
+        "ingestion_stage": getattr(latest_job, "progress_stage", None) or latest_job.status,
+        "ingestion_error": latest_job.error_message,
+    }
+
+
+def _enqueue_registration_or_retry(
+    session,
+    repo_id: int,
+    *,
+    force_reindex: bool,
+    has_existing_files: bool,
+) -> tuple[int, str, bool]:
+    active = session.execute(text("""
+        SELECT id, status FROM ingestion_jobs
+        WHERE repository_id=:repo AND status IN ('queued', 'running')
+        ORDER BY id LIMIT 1
+    """), {"repo": repo_id}).mappings().one_or_none()
+    if active is not None:
+        return int(active["id"]), str(active["status"]), True
+
+    key = (
+        f"reindex:{INDEX_VERSION}:{uuid4().hex}"
+        if (force_reindex or has_existing_files)
+        else f"register:{INDEX_VERSION}"
+    )
+    job_id = enqueue_job(session, repo_id, key, max_attempts=3)
+    job_status = session.execute(
+        text("SELECT status FROM ingestion_jobs WHERE id=:id"),
+        {"id": job_id},
+    ).scalar_one()
+    if job_status not in {"queued", "running"}:
+        # Prior registration job finished (failed or superseded); enqueue a fresh reindex job.
+        retry_key = f"reindex:{INDEX_VERSION}:{uuid4().hex}"
+        job_id = enqueue_job(session, repo_id, retry_key, max_attempts=3)
+        job_status = session.execute(
+            text("SELECT status FROM ingestion_jobs WHERE id=:id"),
+            {"id": job_id},
+        ).scalar_one()
+    return int(job_id), str(job_status), False
+
+
+@router.get("/repos", response_model=list[RepositoryListItem])
+def list_repositories() -> list[RepositoryListItem]:
+    with SessionLocal() as session:
+        records = session.scalars(
+            select(RepositoryRecord).order_by(RepositoryRecord.id.desc())
+        ).all()
+        if not records:
+            return []
+
+        ids = [r.id for r in records]
+        snapshots_by_repo: dict[int, RepositorySnapshot] = {}
+        for snap in session.scalars(
+            select(RepositorySnapshot)
+            .where(RepositorySnapshot.repository_id.in_(ids))
+            .order_by(RepositorySnapshot.created_at.desc(), RepositorySnapshot.id.desc())
+        ).all():
+            existing_snap = snapshots_by_repo.get(snap.repository_id)
+            if existing_snap is None or (existing_snap.status != "ready" and snap.status == "ready"):
+                snapshots_by_repo[snap.repository_id] = snap
+
+        jobs_by_repo: dict[int, IngestionJob] = {}
+        for job in session.scalars(
+            select(IngestionJob)
+            .where(IngestionJob.repository_id.in_(ids))
+            .order_by(IngestionJob.id.desc())
+        ).all():
+            if job.repository_id not in jobs_by_repo:
+                jobs_by_repo[job.repository_id] = job
+
+        file_counts = {
+            repo_id: count
+            for repo_id, count in session.execute(
+                select(File.repository_id, func.count(File.id))
+                .where(File.repository_id.in_(ids))
+                .group_by(File.repository_id)
+            ).all()
+        }
+        symbol_counts = {
+            repo_id: count
+            for repo_id, count in session.execute(
+                select(File.repository_id, func.count(Symbol.id))
+                .join(Symbol, Symbol.file_id == File.id)
+                .where(File.repository_id.in_(ids))
+                .group_by(File.repository_id)
+            ).all()
+        }
+
+        grouped: dict[str, list[RepositoryRecord]] = {}
+        for record in records:
+            key = record.full_name.lower()
+            grouped.setdefault(key, []).append(record)
+
+        items: list[RepositoryListItem] = []
+        for group in grouped.values():
+            best = max(
+                group,
+                key=lambda r: (
+                    1 if (snapshots_by_repo.get(r.id) and snapshots_by_repo[r.id].status == "ready") else 0,
+                    snapshots_by_repo[r.id].id if r.id in snapshots_by_repo else 0,
+                    1 if (jobs_by_repo.get(r.id) and jobs_by_repo[r.id].status in ("queued", "running")) else 0,
+                    file_counts.get(r.id, 0),
+                    -r.id,
+                ),
+            )
+            snap = snapshots_by_repo.get(best.id)
+            job = jobs_by_repo.get(best.id)
+            progress = _job_progress_fields(snap, job)
+            items.append(
+                RepositoryListItem(
+                    id=best.id,
+                    url=best.remote_url,
+                    name=best.full_name,
+                    status=snap.status if snap else (job.status if job and job.status == "failed" else "pending"),
+                    head_sha=snap.commit_sha if snap else None,
+                    snapshot_id=snap.id if snap else None,
+                    file_count=file_counts.get(best.id, 0) if snap else 0,
+                    symbol_count=symbol_counts.get(best.id, 0) if snap else 0,
+                    indexed_at=snap.indexed_at if snap else None,
+                    **progress,
+                )
+            )
+        items.sort(
+            key=lambda item: (
+                1 if item.status == "ready" else 0,
+                item.indexed_at.timestamp() if item.indexed_at else 0.0,
+                item.id,
+            ),
+            reverse=True,
+        )
+        return items
+
+
+@router.post("/repos", status_code=status.HTTP_202_ACCEPTED, response_model=RegisterRepoResponse)
+def register_repo(payload: RegisterRepoRequest) -> RegisterRepoResponse:
+    # Request validation already restricts URLs to credential-free github.com HTTPS.
+    full_name, canonical_url, lock_key = _canonical_repo_parts(str(payload.url))
 
     with SessionLocal.begin() as session:
         # PostgreSQL-only registration: serialize canonical URL variants across
@@ -94,14 +283,10 @@ def register_repo(payload: RegisterRepoRequest) -> RegisterRepoResponse:
             func.lower(func.rtrim(RepositoryRecord.remote_url, "/")).in_(
                 [canonical_url, canonical_url + ".git"]),
         )).with_for_update()).all()
-        if len(matches) > 1:
-            raise HTTPException(status_code=409, detail="Duplicate repository records require review")
         if matches:
-            record = matches[0]
-            existing_url = record.remote_url.rstrip("/")
-            if existing_url.endswith(".git"):
-                existing_url = existing_url[:-4]
-            if existing_url.lower() != canonical_url:
+            record = _select_canonical_repository(session, list(matches))
+            existing_url = _normalize_remote_url(record.remote_url)
+            if existing_url != canonical_url and not existing_url.startswith("https://github.com/"):
                 raise HTTPException(status_code=409, detail="Existing repository URL requires review")
         else:
             record = RepositoryRecord(full_name=full_name, remote_url=canonical_url)
@@ -111,31 +296,51 @@ def register_repo(payload: RegisterRepoRequest) -> RegisterRepoResponse:
         ready = session.scalar(select(RepositorySnapshot.id).where(
             RepositorySnapshot.repository_id == record.id,
             RepositorySnapshot.status == "ready").limit(1))
-        if ready is not None:
+        if ready is not None and not payload.reindex:
             return RegisterRepoResponse(repo_id=record.id, status="pending",
                 message="Repository is already indexed; fetch repository details for its current state")
 
         file_count = session.scalar(select(func.count(File.id)).where(File.repository_id == record.id))
-        if file_count:
-            raise HTTPException(status_code=409,
-                detail="Repository has existing files without a ready index; review before ingestion")
-        active = session.execute(text("""
-            SELECT id, status FROM ingestion_jobs
-            WHERE repository_id=:repo AND status IN ('queued', 'running')
-            ORDER BY id LIMIT 1
-        """), {"repo": record.id}).mappings().one_or_none()
-        if active is not None:
+        job_id, job_status, already_active = _enqueue_registration_or_retry(
+            session,
+            record.id,
+            force_reindex=payload.reindex or ready is not None,
+            has_existing_files=bool(file_count),
+        )
+        if already_active:
             return RegisterRepoResponse(repo_id=record.id, status="pending",
-                message=f"Ingestion job {active['id']} is {active['status']}; fetch repository details for progress")
-
-        job_id = enqueue_job(session, record.id, f"register:{INDEX_VERSION}", max_attempts=3)
-        job_status = session.execute(text("SELECT status FROM ingestion_jobs WHERE id=:id"),
-                                     {"id": job_id}).scalar_one()
-        if job_status not in {"queued", "running"}:
-            raise HTTPException(status_code=409,
-                detail="Previous ingestion job is terminal; review it before requesting a retry")
+                message=f"Ingestion job {job_id} is {job_status}; fetch repository details for progress")
+        verb = "Re-indexing queued" if (payload.reindex or ready is not None or file_count) else "Repository registered"
         return RegisterRepoResponse(repo_id=record.id, status="pending",
-            message=f"Repository registered; ingestion job {job_id} is {job_status}")
+            message=f"{verb}; ingestion job {job_id} is {job_status}")
+
+
+@router.post("/repos/{repo_id}/reindex", status_code=status.HTTP_202_ACCEPTED, response_model=RegisterRepoResponse)
+def reindex_repo(repo_id: PathID) -> RegisterRepoResponse:
+    with SessionLocal.begin() as session:
+        record = session.get(RepositoryRecord, repo_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Repository was not found")
+        _, _, lock_key = _canonical_repo_parts(record.remote_url)
+        session.execute(text("SET LOCAL lock_timeout = '5s'"))
+        session.execute(text("SET LOCAL statement_timeout = '15s'"))
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key})
+        record = session.scalar(
+            select(RepositoryRecord).where(RepositoryRecord.id == repo_id).with_for_update()
+        )
+        if record is None:
+            raise HTTPException(status_code=404, detail="Repository was not found")
+        job_id, job_status, already_active = _enqueue_registration_or_retry(
+            session,
+            record.id,
+            force_reindex=True,
+            has_existing_files=True,
+        )
+        if already_active:
+            return RegisterRepoResponse(repo_id=record.id, status="pending",
+                message=f"Ingestion job {job_id} is {job_status}; fetch repository details for progress")
+        return RegisterRepoResponse(repo_id=record.id, status="pending",
+            message=f"Re-indexing queued; ingestion job {job_id} is {job_status}")
 
 
 @router.get("/repos/{repo_id}", response_model=RepositoryResponse)
@@ -154,6 +359,12 @@ def get_repo(repo_id: PathID) -> RepositoryResponse:
             select(func.count(Symbol.id)).join(File, Symbol.file_id == File.id)
             .where(File.repository_id == repo_id)
         )
+        latest_job = session.scalar(
+            select(IngestionJob)
+            .where(IngestionJob.repository_id == repo_id)
+            .order_by(IngestionJob.id.desc())
+        )
+        progress = _job_progress_fields(snapshot, latest_job)
         return RepositoryResponse(
             id=record.id, url=record.remote_url, name=record.full_name,
             default_branch="main", status=snapshot.status if snapshot else "pending",
@@ -161,6 +372,7 @@ def get_repo(repo_id: PathID) -> RepositoryResponse:
             snapshot_id=snapshot.id if snapshot else None,
             symbol_count=(symbol_count or 0) if snapshot else None,
             file_count=(file_count or 0) if snapshot else None,
+            **progress,
         )
 
 

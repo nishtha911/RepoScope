@@ -1,6 +1,23 @@
 export const API_BASE =
   import.meta.env.VITE_API_BASE_URL || '/api';
 
+const LOCALHOST_API_FALLBACK = 'http://127.0.0.1:8000/api';
+
+function isRunningOnLocalhost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1';
+}
+
+function shouldFallbackToLocalhost(base: string): boolean {
+  if (!isRunningOnLocalhost() || import.meta.env.MODE === 'test') return false;
+  const normalized = base.replace(/\/$/, '');
+  return (
+    /^https?:\/\//i.test(normalized) &&
+    !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(normalized)
+  );
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly retryAfterSeconds: number | null;
@@ -17,14 +34,21 @@ export async function apiRequest<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  const response = await fetch(`${API_BASE.replace(/\/$/, '')}${path}`, {
-    ...init,
-    headers: {
-      Accept: 'application/json',
-      ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
-      ...init?.headers,
-    },
-  });
+  const base = API_BASE.replace(/\/$/, '');
+  const headers: HeadersInit = {
+    Accept: 'application/json',
+    ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+    ...init?.headers,
+  };
+  let response: Response;
+  try {
+    response = await fetch(`${base}${path}`, { ...init, headers });
+  } catch (error) {
+    if (!shouldFallbackToLocalhost(base)) {
+      throw error;
+    }
+    response = await fetch(`${LOCALHOST_API_FALLBACK}${path}`, { ...init, headers });
+  }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const message =

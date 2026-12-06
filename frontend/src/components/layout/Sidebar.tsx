@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Sparkles,
   ChevronDown,
+  RefreshCw,
 } from 'lucide-react';
 import type { Repository } from '../../api/repositories';
 
@@ -23,6 +24,8 @@ interface SidebarProps {
   onTabChange: (tab: NavTab) => void;
   repository: Repository;
   onChangeRepository: () => void;
+  onReindex?: () => void;
+  isReindexing?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -30,6 +33,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onTabChange,
   repository,
   onChangeRepository,
+  onReindex,
+  isReindexing = false,
 }) => {
   const ingestionStatus = repository.ingestion_status ?? repository.status;
   const statusTone = repository.status === 'ready' ? 'ready' : ingestionStatus;
@@ -171,6 +176,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
               aria-label={`Ingestion progress ${progress}%`}
             />
           </div>
+          {onReindex && (
+            <button
+              type="button"
+              className="reposcope-sidebar__reindex-btn"
+              onClick={onReindex}
+              disabled={isIngesting || isReindexing}
+            >
+              <RefreshCw size={12} className={isIngesting || isReindexing ? 'reposcope-spin' : ''} />
+              {isIngesting || isReindexing
+                ? 'Indexing in progress…'
+                : repository.ingestion_status === 'failed'
+                  ? 'Retry indexing'
+                  : 'Re-index latest'}
+            </button>
+          )}
         </div>
 
         <div className="reposcope-sidebar__org-label">

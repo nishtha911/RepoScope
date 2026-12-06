@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, GitBranch, Search, Sparkles } from 'lucide-react';
+import { ArrowUpRight, GitBranch, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { Repository } from '../../api/repositories';
 import { getRecommendations } from '../../api/recommendations';
 import './RepositoryOverview.css';
@@ -10,6 +10,10 @@ interface Props {
   onOpenGraph: (symbolId?: number) => void;
   onOpenRecommendations: () => void;
   onOpenSearch: () => void;
+  onReindex?: () => void;
+  isReindexing?: boolean;
+  reindexNotice?: string | null;
+  reindexError?: string | null;
 }
 
 function formatNumber(value: number | null) {
@@ -22,7 +26,13 @@ export default function RepositoryOverview({
   onOpenGraph,
   onOpenRecommendations,
   onOpenSearch,
+  onReindex,
+  isReindexing = false,
+  reindexNotice,
+  reindexError,
 }: Props) {
+  const ingestionStatus = repository.ingestion_status ?? repository.status;
+  const isIngesting = ingestionStatus === 'queued' || ingestionStatus === 'running';
   const recommendationsQuery = useQuery({
     queryKey: ['recommendations', repository.id, 'overview'],
     queryFn: ({ signal }) => getRecommendations(repository.id, 3, signal),
@@ -42,6 +52,23 @@ export default function RepositoryOverview({
           </p>
         </div>
         <div className="reposcope-page-actions">
+          {onReindex && (
+            <button
+              type="button"
+              className="bauhaus-btn"
+              onClick={onReindex}
+              disabled={isIngesting || isReindexing}
+            >
+              <RefreshCw size={15} className={isIngesting || isReindexing ? 'reposcope-spin' : ''} />
+              {isIngesting
+                ? 'INDEXING…'
+                : isReindexing
+                  ? 'QUEUING…'
+                  : repository.ingestion_status === 'failed'
+                    ? 'RETRY INDEX'
+                    : 'RE-INDEX'}
+            </button>
+          )}
           <button type="button" className="bauhaus-btn" onClick={onOpenSearch}>
             <Search size={15} /> SEARCH CODE
           </button>
@@ -50,6 +77,40 @@ export default function RepositoryOverview({
           </button>
         </div>
       </header>
+
+      {isIngesting && (
+        <div className="reposcope-status-banner reposcope-status-banner--running" role="status">
+          <span>
+            Indexing in progress ({repository.ingestion_stage ?? ingestionStatus} ·{' '}
+            {repository.ingestion_progress_percent}%). This workspace refreshes automatically when ready.
+          </span>
+        </div>
+      )}
+
+      {repository.ingestion_status === 'failed' && !isIngesting && (
+        <div className="reposcope-status-banner reposcope-status-banner--failed" role="alert">
+          <span>
+            Last indexing run failed{repository.ingestion_error ? `: ${repository.ingestion_error}` : '.'}
+          </span>
+          {onReindex && (
+            <button type="button" className="bauhaus-btn" onClick={onReindex} disabled={isReindexing}>
+              <RefreshCw size={14} /> RETRY INDEXING
+            </button>
+          )}
+        </div>
+      )}
+
+      {reindexNotice && !isIngesting && (
+        <div className="reposcope-status-banner reposcope-status-banner--running" role="status">
+          <span>{reindexNotice}</span>
+        </div>
+      )}
+
+      {reindexError && (
+        <div className="reposcope-form-error" role="alert">
+          {reindexError}
+        </div>
+      )}
 
       <section className="reposcope-telemetry-section" aria-labelledby="repo-telemetry">
         <div className="reposcope-telemetry-header">
