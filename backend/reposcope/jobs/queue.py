@@ -126,10 +126,32 @@ def renew_job_lease(session: Session, job: ClaimedJob, *, lease_seconds: int = 3
     """, job, seconds=lease_seconds)
 
 
+def update_job_progress(
+    session: Session,
+    job: ClaimedJob,
+    *,
+    progress_percent: int,
+    progress_stage: str,
+) -> None:
+    if type(progress_percent) is not int or not 0 <= progress_percent <= 100:
+        raise ValueError("progress_percent must be an integer from 0 to 100")
+    stage = (progress_stage or "running").strip()[:40] or "running"
+    _owned_update(session, """
+        UPDATE ingestion_jobs
+        SET progress_percent = :pct,
+            progress_stage = :stage,
+            updated_at = clock_timestamp()
+        WHERE id = :id AND status = 'running' AND lease_token = :token
+          AND leased_until > clock_timestamp()
+        RETURNING id
+    """, job, pct=progress_percent, stage=stage)
+
+
 def mark_job_succeeded(session: Session, job: ClaimedJob) -> None:
     _owned_update(session, """
         UPDATE ingestion_jobs
         SET status = 'succeeded', lease_token = NULL, leased_until = NULL,
+            progress_percent = 100, progress_stage = 'ready',
             error_message = NULL, finished_at = clock_timestamp(),
             updated_at = clock_timestamp()
         WHERE id = :id AND status = 'running' AND lease_token = :token
@@ -150,9 +172,29 @@ def mark_job_failed(session: Session, job: ClaimedJob, *, sanitized_error: str,
         SET status = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
             available_at = clock_timestamp() + make_interval(secs => :delay),
             lease_token = NULL, leased_until = NULL, error_message = :error,
+            progress_stage = CASE WHEN attempts >= max_attempts THEN 'failed' ELSE 'queued' END,
             finished_at = CASE WHEN attempts >= max_attempts THEN clock_timestamp() ELSE NULL END,
             updated_at = clock_timestamp()
         WHERE id = :id AND status = 'running' AND lease_token = :token
           AND leased_until > clock_timestamp()
         RETURNING id
     """, job, delay=retry_delay_seconds, error=sanitized_error[:2000])
+
+
+def cancel_active_jobs(session: Session, repository_id: int) -> list[int]:
+    """Stop all queued or running ingestion jobs for a repository immediately."""
+    _positive(repository_id, "repository_id", 2147483647)
+    rows = session.execute(text("""
+        UPDATE ingestion_jobs
+        SET status = 'failed',
+            lease_token = NULL,
+            leased_until = NULL,
+            progress_stage = 'stopped',
+            error_message = 'Stopped by user',
+            finished_at = clock_timestamp(),
+            updated_at = clock_timestamp()
+        WHERE repository_id = :repository_id
+          AND status IN ('queued', 'running')
+        RETURNING id
+    """), {"repository_id": repository_id}).scalars().all()
+    return [int(job_id) for job_id in rows]

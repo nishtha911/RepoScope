@@ -29,6 +29,7 @@ from reposcope.ingestion.index_preparation import prepare_python_index
 from reposcope.ingestion.publishing import PublishedIndex, publish_prepared_index
 from reposcope.jobs.queue import (
     LeaseLostError, claim_next_job, mark_job_failed, renew_job_lease,
+    update_job_progress,
 )
 
 
@@ -58,6 +59,8 @@ class WorkerServices:
     prepare: Callable
     publish: Callable
     read_commit: Callable
+    progress: Callable | None = None
+    is_active: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -195,9 +198,26 @@ def build_services(session_factory) -> WorkerServices:
         return publish_prepared_index(job, prepared, commit_sha=commit_sha,
                                       session_factory=session_factory)
 
+    def progress(job, pct, stage):
+        from sqlalchemy import text
+        with session_factory.begin() as session:
+            session.execute(text("SET LOCAL lock_timeout = '2s'"))
+            session.execute(text("SET LOCAL statement_timeout = '5s'"))
+            update_job_progress(session, job, progress_percent=pct, progress_stage=stage)
+
+    def is_active(job):
+        from sqlalchemy import text
+        with session_factory() as session:
+            row = session.execute(text("""
+                SELECT 1 FROM ingestion_jobs
+                WHERE id = :id AND status = 'running' AND lease_token = :token
+            """), {"id": job.id, "token": job.lease_token}).scalar_one_or_none()
+            return row is not None
+
     return WorkerServices(claim=claim, renew=renew, fail=fail,
         repository_url=repository_url, clone=clone_repository,
-        prepare=prepare_python_index, publish=publish, read_commit=read_git_commit)
+        prepare=prepare_python_index, publish=publish, read_commit=read_git_commit,
+        progress=progress, is_active=is_active)
 
 
 def run_once(services: WorkerServices, workspace, *, repository_id=None,
@@ -236,16 +256,38 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
     attempt_identity = None
     outcome = WorkerOutcome(status="failed", job_id=job.id)
 
+    last_active_check = started
+    last_reported = (-1, "")
+
+    def report_progress(pct: int, stage: str):
+        nonlocal last_reported
+        pct = max(0, min(100, int(pct)))
+        if services.progress is None:
+            return
+        if (pct, stage) == last_reported:
+            return
+        if stage == last_reported[1] and pct - last_reported[0] < 3 and pct < 92:
+            return
+        services.progress(job, pct, stage)
+        last_reported = (pct, stage)
+
     def checkpoint():
+        nonlocal last_active_check
         heartbeat.check()
         if stop.is_set():
             raise WorkerStopped()
-        if time.monotonic() - started > max_job_seconds:
+        now = time.monotonic()
+        if now - started > max_job_seconds:
             raise JobDeadlineExceeded()
+        if services.is_active is not None and now - last_active_check >= 3.0:
+            last_active_check = now
+            if not services.is_active(job):
+                raise LeaseLostError("Job was cancelled or lease changed")
 
     try:
         heartbeat.start()
         checkpoint()
+        report_progress(5, "cloning")
         url = validate_repository_url(services.repository_url(job))
         attempt = Path(tempfile.mkdtemp(prefix=f"job-{job.id}-", dir=root))
         _reject_linked_components(attempt)
@@ -258,7 +300,10 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
             raise ValueError("Clone returned an unexpected destination")
         checkpoint()
         commit_sha = services.read_commit(cloned)
-        prepared = services.prepare(cloned, check_cancelled=checkpoint)
+        if services.progress is not None:
+            prepared = services.prepare(cloned, check_cancelled=checkpoint, on_progress=report_progress)
+        else:
+            prepared = services.prepare(cloned, check_cancelled=checkpoint)
         checkpoint()
         if services.read_commit(cloned) != commit_sha:
             raise CommitIdentityError("Clone HEAD changed during preparation")
@@ -266,6 +311,7 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
         checkpoint()
         services.renew(job, lease_seconds)
         checkpoint()
+        report_progress(92, "publishing")
         published = services.publish(job, prepared, commit_sha)
         outcome = WorkerOutcome(status="succeeded", job_id=job.id, published=published)
     except LeaseLostError:

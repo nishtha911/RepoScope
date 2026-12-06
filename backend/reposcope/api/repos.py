@@ -26,7 +26,7 @@ from reposcope.graph.repo_graph_query import (
     build_repository_graph,
 )
 from reposcope.ingestion.index_preparation import INDEX_VERSION
-from reposcope.jobs.queue import enqueue_job
+from reposcope.jobs.queue import cancel_active_jobs, enqueue_job
 from reposcope.models import (
     Edge,
     File,
@@ -128,11 +128,10 @@ def _job_progress_fields(snapshot, latest_job) -> dict[str, object]:
             "ingestion_error": None,
         }
     raw_pct = getattr(latest_job, "progress_percent", 0) or 0
-    is_ready = snapshot is not None and snapshot.status == "ready"
-    if latest_job.status == "succeeded" or (is_ready and latest_job.status not in {"queued", "running"}):
+    if latest_job.status == "succeeded":
         progress_percent = 100
     elif latest_job.status == "running":
-        progress_percent = raw_pct if raw_pct > 0 else 45
+        progress_percent = raw_pct if raw_pct > 0 else 5
     else:
         progress_percent = raw_pct
     return {
@@ -346,6 +345,26 @@ def reindex_repo(repo_id: PathID) -> RegisterRepoResponse:
                 message=f"Ingestion job {job_id} is {job_status}; fetch repository details for progress")
         return RegisterRepoResponse(repo_id=record.id, status="pending",
             message=f"Re-indexing queued; ingestion job {job_id} is {job_status}")
+
+
+@router.post("/repos/{repo_id}/cancel", status_code=status.HTTP_200_OK, response_model=RegisterRepoResponse)
+def cancel_repo_indexing(repo_id: PathID) -> RegisterRepoResponse:
+    with SessionLocal.begin() as session:
+        record = session.get(RepositoryRecord, repo_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Repository was not found")
+        cancelled_ids = cancel_active_jobs(session, repo_id)
+        if not cancelled_ids:
+            return RegisterRepoResponse(
+                repo_id=record.id,
+                status="pending",
+                message="No active indexing job to stop",
+            )
+        return RegisterRepoResponse(
+            repo_id=record.id,
+            status="pending",
+            message=f"Stopped indexing job {', '.join(str(i) for i in cancelled_ids)}",
+        )
 
 
 @router.get("/repos/{repo_id}", response_model=RepositoryResponse)

@@ -137,4 +137,56 @@ describe('LandingPage', () => {
       reindex: true,
     });
   });
+
+  it('shows progress bar and calls /cancel when STOP is clicked for a running repo', async () => {
+    const runningRepo = {
+      id: 42,
+      url: 'https://github.com/django/django',
+      name: 'django/django',
+      status: 'pending',
+      head_sha: null,
+      snapshot_id: null,
+      file_count: 0,
+      symbol_count: 0,
+      indexed_at: null,
+      ingestion_job_id: 47,
+      ingestion_status: 'running',
+      ingestion_progress_percent: 38,
+      ingestion_stage: 'parsing',
+      ingestion_error: null,
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([runningRepo]), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ repo_id: 42, status: 'pending', message: 'Stopped indexing job 47' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([{ ...runningRepo, ingestion_status: 'failed', ingestion_stage: 'stopped', ingestion_error: 'Stopped by user' }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithQuery();
+
+    expect(await screen.findByText(/parsing · 38%/i)).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '38');
+
+    fireEvent.click(screen.getByRole('button', { name: /^STOP$/i }));
+
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenNthCalledWith(
+        2,
+        '/api/repos/42/cancel',
+        expect.objectContaining({ method: 'POST' }),
+      ),
+    );
+    expect(await screen.findByText(/Stopped by user/i)).toBeInTheDocument();
+  });
 });

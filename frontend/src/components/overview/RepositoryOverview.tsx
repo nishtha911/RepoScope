@@ -1,10 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, RefreshCw, Search, Sparkles } from 'lucide-react';
+import { ArrowUpRight, LoaderCircle, RefreshCw, Search, Sparkles, Square } from 'lucide-react';
 import type { Repository } from '../../api/repositories';
 import { getRecommendations } from '../../api/recommendations';
 import type { GraphLevel } from '../../api/graph';
 import ArchitectureMap from './ArchitectureMap';
 import './RepositoryOverview.css';
+
+const INGESTION_STEPS = [
+  { key: 'cloning', label: 'Clone' },
+  { key: 'scanning', label: 'Scan' },
+  { key: 'parsing', label: 'Parse' },
+  { key: 'resolving', label: 'Resolve' },
+  { key: 'embedding', label: 'Embed' },
+  { key: 'publishing', label: 'Publish' },
+] as const;
 
 interface Props {
   repository: Repository;
@@ -14,7 +23,9 @@ interface Props {
   onOpenSearch: () => void;
   onOpenAsk?: () => void;
   onReindex?: () => void;
+  onStopIndexing?: () => void;
   isReindexing?: boolean;
+  isStopping?: boolean;
   reindexNotice?: string | null;
   reindexError?: string | null;
 }
@@ -31,12 +42,17 @@ export default function RepositoryOverview({
   onOpenSearch,
   onOpenAsk,
   onReindex,
+  onStopIndexing,
   isReindexing = false,
+  isStopping = false,
   reindexNotice,
   reindexError,
 }: Props) {
   const ingestionStatus = repository.ingestion_status ?? repository.status;
   const isIngesting = ingestionStatus === 'queued' || ingestionStatus === 'running';
+  const progressPercent = Math.max(0, Math.min(100, repository.ingestion_progress_percent ?? 0));
+  const currentStage = (repository.ingestion_stage ?? ingestionStatus ?? 'queued').toLowerCase();
+  const activeStepIdx = INGESTION_STEPS.findIndex((s) => s.key === currentStage);
   const recommendationsQuery = useQuery({
     queryKey: ['recommendations', repository.id, 'overview'],
     queryFn: ({ signal }) => getRecommendations(repository.id, 3, signal),
@@ -56,23 +72,31 @@ export default function RepositoryOverview({
           </p>
         </div>
         <div className="reposcope-page-actions">
-          {onReindex && (
+          {isIngesting && onStopIndexing ? (
+            <button
+              type="button"
+              className="bauhaus-btn reposcope-stop-btn"
+              onClick={onStopIndexing}
+              disabled={isStopping}
+            >
+              <Square size={13} fill="currentColor" />
+              {isStopping ? 'STOPPING…' : 'STOP INDEXING'}
+            </button>
+          ) : onReindex ? (
             <button
               type="button"
               className="bauhaus-btn"
               onClick={onReindex}
-              disabled={isIngesting || isReindexing}
+              disabled={isReindexing}
             >
-              <RefreshCw size={15} className={isIngesting || isReindexing ? 'reposcope-spin' : ''} />
-              {isIngesting
-                ? 'INDEXING…'
-                : isReindexing
-                  ? 'QUEUING…'
-                  : repository.ingestion_status === 'failed'
-                    ? 'RETRY INDEX'
-                    : 'RE-INDEX'}
+              <RefreshCw size={15} className={isReindexing ? 'reposcope-spin' : ''} />
+              {isReindexing
+                ? 'QUEUING…'
+                : repository.ingestion_status === 'failed'
+                  ? 'RETRY INDEX'
+                  : 'RE-INDEX'}
             </button>
-          )}
+          ) : null}
           <button type="button" className="bauhaus-btn" onClick={onOpenSearch}>
             <Search size={15} /> SEARCH CODE
           </button>
@@ -83,12 +107,65 @@ export default function RepositoryOverview({
       </header>
 
       {isIngesting && (
-        <div className="reposcope-status-banner reposcope-status-banner--running" role="status">
-          <span>
-            Indexing in progress ({repository.ingestion_stage ?? ingestionStatus} ·{' '}
-            {repository.ingestion_progress_percent}%). This workspace refreshes automatically when ready.
-          </span>
-        </div>
+        <section className="reposcope-progress-card" aria-label="Indexing progress" aria-live="polite">
+          <div className="reposcope-progress-card__top">
+            <div className="reposcope-progress-card__title-wrap">
+              <LoaderCircle size={15} className="reposcope-spin" />
+              <strong>
+                {currentStage === 'queued'
+                  ? 'Queued for indexing worker'
+                  : `Indexing · ${currentStage.toUpperCase()}`}
+              </strong>
+              <span className="reposcope-progress-card__pct">{progressPercent}%</span>
+            </div>
+            {onStopIndexing && (
+              <button
+                type="button"
+                className="bauhaus-btn reposcope-stop-btn"
+                onClick={onStopIndexing}
+                disabled={isStopping}
+              >
+                <Square size={12} fill="currentColor" />
+                {isStopping ? 'STOPPING…' : 'STOP INDEXING'}
+              </button>
+            )}
+          </div>
+
+          <div
+            className="reposcope-progress-bar"
+            role="progressbar"
+            aria-valuenow={progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`Indexing progress ${progressPercent}%`}
+          >
+            <div
+              className="reposcope-progress-bar__fill"
+              style={{ width: `${Math.max(progressPercent, ingestionStatus === 'running' ? 4 : 0)}%` }}
+            />
+          </div>
+
+          <div className="reposcope-progress-steps">
+            {INGESTION_STEPS.map((step, index) => {
+              const isDone = activeStepIdx > index;
+              const isCurrent = activeStepIdx === index;
+              return (
+                <span
+                  key={step.key}
+                  className={`reposcope-progress-step ${
+                    isCurrent
+                      ? 'reposcope-progress-step--active'
+                      : isDone
+                        ? 'reposcope-progress-step--done'
+                        : ''
+                  }`}
+                >
+                  {step.label}
+                </span>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       {repository.ingestion_status === 'failed' && !isIngesting && (

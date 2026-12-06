@@ -99,6 +99,7 @@ def prepare_python_index(
     max_chunks: int = 60000,
     embedding_batch_size: int = 100,
     include_tests: bool | None = None,
+    on_progress: Callable[[int, str], None] | None = None,
 ) -> PreparedPythonIndex:
     """Build a bounded index in memory; injectable services make tests offline.
 
@@ -116,7 +117,9 @@ def prepare_python_index(
     if not root.is_dir():
         raise ValueError("repository_path must be a directory")
     check = check_cancelled or (lambda: None)
+    report = on_progress or (lambda _pct, _stage: None)
     check()
+    report(15, "scanning")
     scanned = scan_repository(root)
     python_files = [item for item in scanned if item.extension == ".py"]
     if not python_files:
@@ -144,8 +147,12 @@ def prepare_python_index(
     allow_skip_broken = len(python_files) > 1
     first_parse_error = False
     use_default_resolver = resolver is None
-    for item in python_files:
+    total_files = len(python_files)
+    report(20, "parsing")
+    for idx, item in enumerate(python_files, start=1):
         check()
+        if idx == 1 or idx == total_files or idx % 25 == 0:
+            report(20 + int((idx / total_files) * 25), "parsing")
         raw = _read_scanned_file(root, item)
         safe = redact_secrets(raw)
         if sha256(safe).hexdigest() != item.content_hash:
@@ -185,6 +192,7 @@ def prepare_python_index(
         raise IndexPreparationError("No indexable Python definitions were found")
 
     check()
+    report(50, "resolving")
     if resolver is None:
         from reposcope.parsing.repo_index import RepoIndexError
         from reposcope.parsing.resolver_pipeline import analyze_python_files
@@ -217,12 +225,17 @@ def prepare_python_index(
         from reposcope.retrieval.embeddings import embed_texts
         embedder = embed_texts
     embeddings = []
-    for start in range(0, len(chunks), embedding_batch_size):
+    total_chunks = len(chunks)
+    report(55, "embedding")
+    for start in range(0, total_chunks, embedding_batch_size):
         check()
         batch = chunks[start:start + embedding_batch_size]
         values = embedder([chunk.text for chunk in batch])
         embeddings.extend(_validate_embeddings(values, len(batch)))
+        done_chunks = min(total_chunks, start + len(batch))
+        report(55 + int((done_chunks / max(1, total_chunks)) * 35), "embedding")
     check()
+    report(92, "publishing")
     return PreparedPythonIndex(
         parsed_files=tuple(parsed_files), chunks=tuple(chunks),
         embeddings=tuple(embeddings), analysis=analysis,

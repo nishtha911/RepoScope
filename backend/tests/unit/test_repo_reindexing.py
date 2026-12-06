@@ -117,6 +117,30 @@ def test_reindex_endpoint_returns_404_when_missing(isolated_session):
     assert response.status_code == 404
 
 
+def test_cancel_endpoint_stops_active_jobs(isolated_session, monkeypatch):
+    existing = RepositoryORM(id=7, full_name="owner/repo", remote_url="https://github.com/owner/repo")
+    isolated_session.get.return_value = existing
+    cancelled = []
+    monkeypatch.setattr(repos, "cancel_active_jobs", lambda session, repo_id: cancelled.append(repo_id) or [91])
+
+    response = client.post("/api/repos/7/cancel")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    RegisterRepoResponse.model_validate(body)
+    assert cancelled == [7]
+    assert "Stopped indexing job 91" in body["message"]
+
+
+def test_cancel_endpoint_handles_no_active_job(isolated_session, monkeypatch):
+    existing = RepositoryORM(id=7, full_name="owner/repo", remote_url="https://github.com/owner/repo")
+    isolated_session.get.return_value = existing
+    monkeypatch.setattr(repos, "cancel_active_jobs", lambda session, repo_id: [])
+
+    response = client.post("/api/repos/7/cancel")
+    assert response.status_code == 200, response.text
+    assert "No active indexing job" in response.json()["message"]
+
+
 def test_list_repositories_deduplicates_and_orders_ready_first(isolated_session):
     now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
     r_dup = RepositoryORM(id=1, full_name="nishtha911/RepoScope", remote_url="https://github.com/nishtha911/RepoScope.git")

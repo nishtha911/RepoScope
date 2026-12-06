@@ -8,6 +8,7 @@ import {
   Sparkles,
   ChevronDown,
   RefreshCw,
+  Square,
 } from 'lucide-react';
 import type { Repository } from '../../api/repositories';
 
@@ -25,7 +26,9 @@ interface SidebarProps {
   repository: Repository;
   onChangeRepository: () => void;
   onReindex?: () => void;
+  onStopIndexing?: () => void;
   isReindexing?: boolean;
+  isStopping?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -34,7 +37,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   repository,
   onChangeRepository,
   onReindex,
+  onStopIndexing,
   isReindexing = false,
+  isStopping = false,
 }) => {
   const ingestionStatus = repository.ingestion_status ?? repository.status;
   const statusTone = repository.status === 'ready' ? 'ready' : ingestionStatus;
@@ -166,31 +171,43 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
           <div className="reposcope-sidebar__index-commit">
             <span>{repository.default_branch} · {repository.head_sha?.slice(0, 7) ?? 'pending'}</span>
-            <div
-              className="reposcope-sidebar__index-bar"
-              style={{ width: `${progress}%` }}
-              role="progressbar"
-              aria-valuenow={progress}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-label={`Ingestion progress ${progress}%`}
-            />
+            <div className="reposcope-sidebar__progress-track">
+              <div
+                className="reposcope-sidebar__index-bar"
+                style={{ width: `${progress}%` }}
+                role="progressbar"
+                aria-valuenow={progress}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label={`Ingestion progress ${progress}%`}
+              />
+            </div>
           </div>
-          {onReindex && (
+          {isIngesting && onStopIndexing ? (
+            <button
+              type="button"
+              className="reposcope-sidebar__reindex-btn reposcope-sidebar__stop-btn"
+              onClick={onStopIndexing}
+              disabled={isStopping}
+            >
+              <Square size={11} fill="currentColor" />
+              {isStopping ? 'Stopping…' : 'Stop indexing'}
+            </button>
+          ) : onReindex ? (
             <button
               type="button"
               className="reposcope-sidebar__reindex-btn"
               onClick={onReindex}
-              disabled={isIngesting || isReindexing}
+              disabled={isReindexing}
             >
-              <RefreshCw size={12} className={isIngesting || isReindexing ? 'reposcope-spin' : ''} />
-              {isIngesting || isReindexing
-                ? 'Indexing in progress…'
+              <RefreshCw size={12} className={isReindexing ? 'reposcope-spin' : ''} />
+              {isReindexing
+                ? 'Queuing…'
                 : repository.ingestion_status === 'failed'
                   ? 'Retry indexing'
                   : 'Re-index latest'}
             </button>
-          )}
+          ) : null}
         </div>
 
         <div className="reposcope-sidebar__org-label">

@@ -226,3 +226,28 @@ def test_cleanup_failure_is_visible_without_changing_success(fixture, monkeypatc
     result = run_once(fixture.services, fixture.root)
     assert result.status == "succeeded" and result.cleanup_ok is False
     assert not fixture.calls["fail"]
+
+
+def test_worker_reports_progress_and_aborts_on_cancellation(fixture):
+    reported = []
+    def progress(job, pct, stage):
+        reported.append((pct, stage))
+    def prepare(path, *, check_cancelled, on_progress=None):
+        on_progress(25, "parsing")
+        on_progress(60, "embedding")
+        return fixture.prepared
+    services = replace(fixture.services, prepare=prepare, progress=progress, is_active=lambda job: True)
+    result = run_once(services, fixture.root)
+    assert result.status == "succeeded"
+    assert (5, "cloning") in reported
+    assert (25, "parsing") in reported
+    assert (60, "embedding") in reported
+    assert (92, "publishing") in reported
+
+    # Now simulate user clicking Stop before preparation finishes
+    def cancelled_progress(job, pct, stage):
+        from reposcope.jobs.queue import LeaseLostError
+        raise LeaseLostError("Stopped by user")
+    cancelled = run_once(replace(fixture.services, progress=cancelled_progress), fixture.root)
+    assert cancelled.status == "lease_lost"
+    assert not fixture.calls["fail"]

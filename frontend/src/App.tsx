@@ -10,7 +10,7 @@ import GlobalSearch from './components/GlobalSearch';
 import DependencyGraphScreen from './components/DependencyGraphScreen';
 import CodebaseChat from './components/CodebaseChat';
 import RecommendationsBoard from './components/RecommendationsBoard';
-import { getRepository, reindexRepository } from './api/repositories';
+import { cancelRepositoryIndexing, getRepository, reindexRepository } from './api/repositories';
 import type { GraphLevel } from './api/graph';
 import { ApiError } from './api/client';
 import './App.css';
@@ -60,7 +60,7 @@ export default function App() {
         status === 'running' ||
         jobStatus === 'queued' ||
         jobStatus === 'running'
-        ? 3000
+        ? 2000
         : false;
     },
   });
@@ -81,6 +81,21 @@ export default function App() {
     },
     onError: (err) => {
       setReindexError(err instanceof Error ? err.message : 'Could not queue repository re-indexing.');
+    },
+  });
+
+  const cancelMutation = useMutation({
+    mutationFn: (id: number) => cancelRepositoryIndexing(id),
+    onMutate: () => {
+      setReindexError(null);
+    },
+    onSuccess: (result, id) => {
+      setReindexNotice(result.message);
+      void queryClient.invalidateQueries({ queryKey: ['repository', id] });
+      void queryClient.invalidateQueries({ queryKey: ['repositories'] });
+    },
+    onError: (err) => {
+      setReindexError(err instanceof Error ? err.message : 'Could not stop indexing.');
     },
   });
 
@@ -193,6 +208,12 @@ export default function App() {
     }
   };
 
+  const triggerStopIndexing = () => {
+    if (!cancelMutation.isPending) {
+      cancelMutation.mutate(repository.id);
+    }
+  };
+
   return (
     <div className="reposcope-app">
       <Sidebar
@@ -206,7 +227,9 @@ export default function App() {
         repository={repository}
         onChangeRepository={changeRepository}
         onReindex={triggerReindex}
+        onStopIndexing={triggerStopIndexing}
         isReindexing={reindexMutation.isPending}
+        isStopping={cancelMutation.isPending}
       />
       <div className="reposcope-main-wrapper">
         <TopBar
@@ -232,7 +255,9 @@ export default function App() {
               onOpenSearch={() => setActiveTab('SEARCH')}
               onOpenAsk={() => setActiveTab('RAG')}
               onReindex={triggerReindex}
+              onStopIndexing={triggerStopIndexing}
               isReindexing={reindexMutation.isPending}
+              isStopping={cancelMutation.isPending}
               reindexNotice={reindexNotice}
               reindexError={reindexError}
             />

@@ -63,3 +63,9 @@ export function reindexRepository(repoId: number) {
     method: 'POST',
   });
 }
+
+export function cancelRepositoryIndexing(repoId: number) {
+  return apiRequest<RegisterRepositoryResponse>(`/repos/${repoId}/cancel`, {
+    method: 'POST',
+  });
+}
