@@ -115,9 +115,17 @@ export const CodebaseChat: React.FC<Props> = ({
           const elapsed = Math.round(performance.now() - startTime);
 
           if (!response.ok) {
-            throw new Error(
-              `API returned status ${response.status}: ${response.statusText}`,
-            );
+            let detail = response.statusText;
+            try {
+              const errBody = await response.json() as {
+                detail?: string;
+                error?: { message?: string };
+              };
+              detail = errBody?.error?.message || errBody?.detail || detail;
+            } catch {
+              // Keep HTTP statusText when body is not JSON
+            }
+            throw new Error(`API returned status ${response.status}: ${detail}`);
           }
 
           const data = await response.json() as {

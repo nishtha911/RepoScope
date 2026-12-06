@@ -148,7 +148,7 @@ def _make_llm_client(cache):
     # Read LLM_ALLOW_FALLBACK from the deployment environment so Groq can
     # serve as the synthesis fallback when Gemini is unavailable.
     return LLMClient.from_env(cache=cache, max_attempts=1,
-                              total_timeout=30, request_timeout=20)
+                              total_timeout=35, request_timeout=15)
 
 
 def _request(question, pack):
