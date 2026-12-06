@@ -10,7 +10,7 @@ services:
     rootDir: backend
     buildCommand: python render_build.py
     preDeployCommand: alembic upgrade head
-    startCommand: uvicorn reposcope.main:app --host 0.0.0.0 --port $PORT
+    startCommand: python -m reposcope.production_launcher
     healthCheckPath: /api/health
     envVars:
       - key: PYTHON_VERSION
@@ -38,6 +38,8 @@ services:
       - key: GEMINI_EMBEDDING_CONCURRENCY
         value: "8"
       - key: CORS_ORIGINS
+        sync: false
+      - key: REPOSCOPE_EXPECTED_DB_HOST
         sync: false
   - type: worker
     name: reposcope-worker

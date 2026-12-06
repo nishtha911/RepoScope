@@ -155,7 +155,7 @@ export async function fetchSymbols({
   kind = '',
   limit = 20,
   signal,
-  apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
+  apiBase = import.meta.env.VITE_API_BASE_URL || '/api',
 }: FetchSymbolsOptions): Promise<SymbolListResponse> {
   if (!positive(repoId)) {
     throw new Error('Select a valid numeric repository ID.');
@@ -207,7 +207,7 @@ export interface FetchSymbolDetailOptions {
 export async function fetchSymbolDetail({
   symbolId,
   signal,
-  apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
+  apiBase = import.meta.env.VITE_API_BASE_URL || '/api',
 }: FetchSymbolDetailOptions): Promise<SymbolDetailResponse> {
   if (!positive(symbolId)) {
     throw new Error('Select a valid numeric symbol ID.');
@@ -250,7 +250,7 @@ export async function fetchSymbolNeighbors({
   direction = 'out',
   types = '',
   signal,
-  apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
+  apiBase = import.meta.env.VITE_API_BASE_URL || '/api',
 }: FetchSymbolNeighborsOptions): Promise<NeighborsResponse> {
   if (!positive(symbolId)) {
     throw new Error('Select a valid numeric symbol ID.');

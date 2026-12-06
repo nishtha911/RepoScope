@@ -30,7 +30,7 @@ function validatePRUrl(url: string): boolean {
 export const PRImpactView: React.FC<Props> = ({
   repoId,
   repoName,
-  apiBase = 'http://localhost:8000/api',
+  apiBase = import.meta.env.VITE_API_BASE_URL || '/api',
   offlinePreview = true,
 }) => {
   const [activeInputTab, setActiveInputTab] = useState<'pr_url' | 'patch'>('pr_url');
