@@ -30,9 +30,9 @@ def analyze_python_files(
     cached_results=(),
 ) -> ResolverAnalysis:
     repo = build_repo_index(parsed_files, source_roots=source_roots)
-    scopes = build_scope_index(repo)
-    bindings = build_binding_index(scopes)
-    references = collect_references(bindings)
+    scopes = build_scope_index(repo, _reuse_validated=True)
+    bindings = build_binding_index(scopes, _reuse_validated=True)
+    references = collect_references(bindings, _reuse_validated=True)
 
     paths = None if reference_paths is None else frozenset(reference_paths)
     if paths is None and cached_results:
@@ -45,7 +45,7 @@ def analyze_python_files(
         and result.reference.file_path not in paths
     ) if paths is not None else ()
     first_results = retained + resolve_references(
-        references, reference_paths=paths,
+        references, reference_paths=paths, _reuse_validated=True,
     )
     def ordered(rows):
         return tuple(sorted(rows, key=lambda result: (
@@ -74,6 +74,7 @@ def analyze_python_files(
             references,
             supported_sqlmodel_locations=verified_locations,
             reference_paths=paths,
+            _reuse_validated=True,
         )
     else:
         results = first_results

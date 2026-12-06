@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, LoaderCircle, Plus, RefreshCw } from 'lucide-react';
+import { ArrowRight, LoaderCircle, Plus, RefreshCw, Square } from 'lucide-react';
 import {
+  cancelRepositoryIndexing,
   listRepositories,
   registerRepository,
   reindexRepository,
@@ -39,11 +40,24 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [reindexingId, setReindexingId] = useState<number | null>(null);
+  const [stoppingId, setStoppingId] = useState<number | null>(null);
 
   const reposQuery = useQuery({
     queryKey: ['repositories'],
     queryFn: ({ signal }) => listRepositories(signal),
     retry: false,
+    refetchInterval: (query) => {
+      const items = query.state.data ?? [];
+      return items.some(
+        (r) =>
+          r.ingestion_status === 'queued' ||
+          r.ingestion_status === 'running' ||
+          r.embedding_status === 'queued' ||
+          r.embedding_status === 'running',
+      )
+        ? 2500
+        : false;
+    },
   });
 
   const repositories = reposQuery.data ?? [];
@@ -71,6 +85,19 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not queue repository re-indexing.');
       setReindexingId(null);
+    }
+  }
+
+  async function handleStop(repoId: number) {
+    setError(null);
+    setStoppingId(repoId);
+    try {
+      await cancelRepositoryIndexing(repoId);
+      await reposQuery.refetch();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not stop repository indexing.');
+    } finally {
+      setStoppingId(null);
     }
   }
 
@@ -179,10 +206,15 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
           {!reposQuery.isPending && repositories.length > 0 && (
             <ul className="reposcope-repo-list">
               {repositories.map((repo) => {
-                const isBusy =
-                  reindexingId === repo.id ||
+                const isActivelyIngesting =
                   repo.ingestion_status === 'queued' ||
                   repo.ingestion_status === 'running';
+                const isEmbeddingRunning =
+                  !isActivelyIngesting &&
+                  (repo.embedding_status === 'queued' || repo.embedding_status === 'running');
+                const isBusy = reindexingId === repo.id || isActivelyIngesting;
+                const progress = Math.max(0, Math.min(100, repo.ingestion_progress_percent ?? 0));
+                const embedProgress = Math.max(0, Math.min(100, repo.embedding_progress_percent ?? 0));
                 return (
                   <li key={repo.id} className="reposcope-repo-row">
                     <div className="reposcope-repo-row__info">
@@ -196,27 +228,85 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
                         {repo.file_count} files · {repo.symbol_count} symbols ·{' '}
                         {repo.head_sha ? repo.head_sha.slice(0, 7) : 'awaiting index'}
                       </p>
+                      {isActivelyIngesting && (
+                        <div className="reposcope-repo-row__progress">
+                          <div
+                            className="reposcope-progress-bar"
+                            role="progressbar"
+                            aria-valuenow={progress}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={`${repo.name} indexing progress ${progress}%`}
+                          >
+                            <div
+                              className="reposcope-progress-bar__fill"
+                              style={{ width: `${Math.max(progress, repo.ingestion_status === 'running' ? 4 : 0)}%` }}
+                            />
+                          </div>
+                          <span className="reposcope-repo-row__progress-label">
+                            {repo.ingestion_stage ?? repo.ingestion_status} · {progress}%
+                          </span>
+                        </div>
+                      )}
+                      {isEmbeddingRunning && (
+                        <div className="reposcope-repo-row__progress">
+                          <div
+                            className="reposcope-progress-bar"
+                            role="progressbar"
+                            aria-valuenow={embedProgress}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={`${repo.name} background embedding progress ${embedProgress}%`}
+                          >
+                            <div
+                              className="reposcope-progress-bar__fill"
+                              style={{ width: `${Math.max(embedProgress, repo.embedding_status === 'running' ? 4 : 0)}%` }}
+                            />
+                          </div>
+                          <span className="reposcope-repo-row__progress-label">
+                            embedding · {repo.embedded_chunks} / {repo.total_chunks} ({embedProgress}%)
+                          </span>
+                        </div>
+                      )}
                       {repo.ingestion_status === 'failed' && repo.ingestion_error && (
                         <p className="reposcope-repo-row__error">
                           Last run failed: {repo.ingestion_error}
                         </p>
                       )}
+                      {!isActivelyIngesting && repo.embedding_status === 'failed' && (
+                        <p className="reposcope-repo-row__error">
+                          Embeddings paused/failed ({repo.embedded_chunks}/{repo.total_chunks}):{' '}
+                          {repo.embedding_error ?? 'quota reached'} — graph &amp; lexical search work normally.
+                        </p>
+                      )}
                     </div>
 
                     <div className="reposcope-repo-row__actions">
-                      <button
-                        type="button"
-                        className="bauhaus-btn"
-                        disabled={isBusy}
-                        onClick={() => void handleReindex(repo.id)}
-                      >
-                        <RefreshCw size={14} className={isBusy ? 'reposcope-spin' : ''} />
-                        {reindexingId === repo.id
-                          ? 'QUEUING…'
-                          : repo.ingestion_status === 'failed'
-                            ? 'RETRY INDEX'
-                            : 'RE-INDEX'}
-                      </button>
+                      {isActivelyIngesting || isEmbeddingRunning ? (
+                        <button
+                          type="button"
+                          className="bauhaus-btn reposcope-stop-btn"
+                          disabled={stoppingId === repo.id}
+                          onClick={() => void handleStop(repo.id)}
+                        >
+                          <Square size={12} fill="currentColor" />
+                          {stoppingId === repo.id ? 'STOPPING…' : 'STOP'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="bauhaus-btn"
+                          disabled={isBusy}
+                          onClick={() => void handleReindex(repo.id)}
+                        >
+                          <RefreshCw size={14} className={isBusy ? 'reposcope-spin' : ''} />
+                          {reindexingId === repo.id
+                            ? 'QUEUING…'
+                            : repo.ingestion_status === 'failed'
+                              ? 'RETRY INDEX'
+                              : 'RE-INDEX'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="bauhaus-btn-invert"

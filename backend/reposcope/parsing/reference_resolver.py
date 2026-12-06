@@ -9,6 +9,7 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 
 from reposcope.contracts.resolution import ResolutionResult, ResolverTarget
+from reposcope.parsing.ast_cache import cached_ast_parse
 from reposcope.parsing.name_resolver import (
     _SimpleNameResolver,
     _Outcome,
@@ -66,7 +67,7 @@ class _CoreResolver(_SimpleNameResolver):
             ]
 
             for node in ast.walk(
-                ast.parse(parsed.source_text, filename=path)
+                cached_ast_parse(parsed.source_text, path)
             ):
                 if not hasattr(node, "lineno"):
                     continue
@@ -1468,8 +1469,9 @@ def resolve_references(
     *,
     supported_sqlmodel_locations=(),
     reference_paths=None,
+    _reuse_validated: bool = False,
 ):
-    owned = collect_references(collection.binding_index)
+    owned = collection if _reuse_validated else collect_references(collection.binding_index)
     resolver = ReferenceResolver(
         owned,
         supported_sqlmodel_locations=supported_sqlmodel_locations,

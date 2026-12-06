@@ -141,3 +141,28 @@ def test_complete_function_body_is_retained(sample):
     chunk = next(chunk for chunk in result.chunks if chunk.qualname == "run")
     assert "return helper()" in chunk.body_text
     assert chunk.start_line == 4 and chunk.end_line == 5
+
+
+def test_skips_isolated_unparseable_fixture_when_other_files_succeed(tmp_path):
+    (tmp_path / "good.py").write_text("def valid_fn():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "tests_syntax_error.py").write_text("def broken(:\n", encoding="utf-8")
+    result = prepare(tmp_path)
+    assert len(result.parsed_files) == 1
+    assert result.parsed_files[0].file_path == "good.py"
+    assert result.symbol_count == 1
+
+
+def test_skips_python312_type_alias_file_with_real_resolver(tmp_path):
+    (tmp_path / "good.py").write_text("def helper():\n    return 1\n\ndef run():\n    return helper()\n", encoding="utf-8")
+    (tmp_path / "py312_only.py").write_text("type MyAlias = int\ndef newer():\n    return 2\n", encoding="utf-8")
+    result = prepare_python_index(tmp_path, embedder=fake_embeddings)
+    assert [pf.file_path for pf in result.parsed_files] == ["good.py"]
+    assert len(result.chunks) == 2
+
+
+def test_include_tests_false_excludes_test_files(tmp_path):
+    (tmp_path / "app.py").write_text("def main():\n    return 1\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_app.py").write_text("def test_main():\n    assert True\n", encoding="utf-8")
+    result = prepare(tmp_path, include_tests=False)
+    assert [pf.file_path for pf in result.parsed_files] == ["app.py"]

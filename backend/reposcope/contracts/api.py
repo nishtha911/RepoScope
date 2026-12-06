@@ -68,6 +68,11 @@ class RepositoryListItem(APIModel):
     ingestion_progress_percent: int = Field(default=0, ge=0, le=100)
     ingestion_stage: str | None = None
     ingestion_error: str | None = None
+    total_chunks: int = Field(default=0, ge=0)
+    embedded_chunks: int = Field(default=0, ge=0)
+    embedding_status: Literal["queued", "running", "succeeded", "failed"] | None = None
+    embedding_progress_percent: int = Field(default=0, ge=0, le=100)
+    embedding_error: str | None = None
 
 
 class RepositoryResponse(Repository):
@@ -80,6 +85,11 @@ class RepositoryResponse(Repository):
     ingestion_progress_percent: int = Field(default=0, ge=0, le=100)
     ingestion_stage: str | None = None
     ingestion_error: str | None = None
+    total_chunks: int = Field(default=0, ge=0)
+    embedded_chunks: int = Field(default=0, ge=0)
+    embedding_status: Literal["queued", "running", "succeeded", "failed"] | None = None
+    embedding_progress_percent: int = Field(default=0, ge=0, le=100)
+    embedding_error: str | None = None
 
     @model_validator(mode="after")
     def validate_snapshot_context(self) -> Self:
@@ -171,6 +181,54 @@ class Neighbor(APIModel):
     relationship_type: EdgeKind
     confidence: Confidence | None = None
     direction: Direction
+
+
+GraphLevel = Literal["file", "function"]
+
+
+class GraphEdgeSample(APIModel):
+    source_name: str = Field(min_length=1)
+    target_name: str = Field(min_length=1)
+    kind: EdgeKind
+
+
+class GraphNode(APIModel):
+    id: str = Field(min_length=1)
+    level: GraphLevel
+    label: str = Field(min_length=1)
+    subtitle: str | None = None
+    file_id: PositiveID | None = None
+    file_path: str | None = None
+    symbol_id: PositiveID | None = None
+    kind: str = Field(min_length=1)
+    start_line: int | None = Field(default=None, ge=1)
+    end_line: int | None = Field(default=None, ge=1)
+    symbol_count: int = Field(default=0, ge=0)
+    in_degree: int = Field(default=0, ge=0)
+    out_degree: int = Field(default=0, ge=0)
+    is_hotspot: bool = False
+
+
+class GraphEdge(APIModel):
+    id: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    target: str = Field(min_length=1)
+    kinds: list[EdgeKind]
+    weight: int = Field(default=1, ge=1)
+    confidence: Confidence | None = None
+    samples: list[GraphEdgeSample] = Field(default_factory=list)
+
+
+class RepositoryGraphResponse(APIModel):
+    repo_id: PositiveID
+    level: GraphLevel
+    file_id: PositiveID | None = None
+    symbol_id: PositiveID | None = None
+    total_files: int = Field(default=0, ge=0)
+    total_symbols: int = Field(default=0, ge=0)
+    total_edges: int = Field(default=0, ge=0)
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
 
 
 class NeighborsResponse(APIModel):

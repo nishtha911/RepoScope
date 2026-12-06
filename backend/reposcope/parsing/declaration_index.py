@@ -18,6 +18,7 @@ from types import MappingProxyType
 from typing import Literal, Mapping
 
 from reposcope.contracts.resolution import ResolverTarget
+from reposcope.parsing.ast_cache import cached_ast_parse
 from reposcope.parsing.repo_index import RepoIndexError
 from reposcope.parsing.scope_index import (
     ScopeIndex,
@@ -368,9 +369,11 @@ class _DeclarationCollector(ast.NodeVisitor):
 
 def build_declaration_index(
     scope_index: ScopeIndex,
+    *,
+    _reuse_validated: bool = False,
 ) -> DeclarationIndex:
     """Collect a partial binding index from freshly validated scopes."""
-    owned_scopes = build_scope_index(scope_index.repo_index)
+    owned_scopes = scope_index if _reuse_validated else build_scope_index(scope_index.repo_index)
 
     trees: dict[str, ast.Module] = {}
 
@@ -384,9 +387,9 @@ def build_declaration_index(
                 file_path,
                 "exec",
             )
-            trees[file_path] = ast.parse(
+            trees[file_path] = cached_ast_parse(
                 parsed_file.source_text,
-                filename=file_path,
+                file_path,
             )
         except SyntaxError as exc:
             raise RepoIndexError(

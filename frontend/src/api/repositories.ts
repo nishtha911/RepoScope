@@ -15,6 +15,11 @@ export interface Repository {
   ingestion_progress_percent: number;
   ingestion_stage: string | null;
   ingestion_error: string | null;
+  total_chunks: number;
+  embedded_chunks: number;
+  embedding_status: 'queued' | 'running' | 'succeeded' | 'failed' | null;
+  embedding_progress_percent: number;
+  embedding_error: string | null;
 }
 
 export interface RepositoryListItem {
@@ -32,6 +37,11 @@ export interface RepositoryListItem {
   ingestion_progress_percent: number;
   ingestion_stage: string | null;
   ingestion_error: string | null;
+  total_chunks: number;
+  embedded_chunks: number;
+  embedding_status: 'queued' | 'running' | 'succeeded' | 'failed' | null;
+  embedding_progress_percent: number;
+  embedding_error: string | null;
 }
 
 export interface RegisterRepositoryResponse {
@@ -60,6 +70,18 @@ export function registerRepository(url: string, options?: { reindex?: boolean })
 
 export function reindexRepository(repoId: number) {
   return apiRequest<RegisterRepositoryResponse>(`/repos/${repoId}/reindex`, {
+    method: 'POST',
+  });
+}
+
+export function cancelRepositoryIndexing(repoId: number) {
+  return apiRequest<RegisterRepositoryResponse>(`/repos/${repoId}/cancel`, {
+    method: 'POST',
+  });
+}
+
+export function resumeRepositoryEmbeddings(repoId: number) {
+  return apiRequest<RegisterRepositoryResponse>(`/repos/${repoId}/embeddings/resume`, {
     method: 'POST',
   });
 }

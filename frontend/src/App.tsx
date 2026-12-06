@@ -7,10 +7,16 @@ import LandingPage from './components/LandingPage';
 import RepositoryOverview from './components/overview/RepositoryOverview';
 import PRImpactScreen from './components/pr-impact/PRImpactScreen';
 import GlobalSearch from './components/GlobalSearch';
-import SymbolDetail from './components/SymbolDetail';
+import DependencyGraphScreen from './components/DependencyGraphScreen';
 import CodebaseChat from './components/CodebaseChat';
 import RecommendationsBoard from './components/RecommendationsBoard';
-import { getRepository, reindexRepository } from './api/repositories';
+import {
+  cancelRepositoryIndexing,
+  getRepository,
+  reindexRepository,
+  resumeRepositoryEmbeddings,
+} from './api/repositories';
+import type { GraphLevel } from './api/graph';
 import { ApiError } from './api/client';
 import './App.css';
 
@@ -38,10 +44,13 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
   const [inspectedSymbolId, setInspectedSymbolId] = useState<number | null>(null);
+  const [graphLevel, setGraphLevel] = useState<GraphLevel>('file');
+  const [graphFileId, setGraphFileId] = useState<number | null>(null);
   const [repositoryId, setRepositoryId] = useState<number | null>(() => readStoredRepositoryId());
   const [reindexNotice, setReindexNotice] = useState<string | null>(null);
   const [reindexError, setReindexError] = useState<string | null>(null);
   const previousJobStatusRef = useRef<string | null>(null);
+  const previousEmbeddingStatusRef = useRef<string | null>(null);
 
   const repositoryQuery = useQuery({
     queryKey: ['repository', repositoryId],
@@ -51,13 +60,16 @@ export default function App() {
     refetchInterval: (query) => {
       const status = query.state.data?.status;
       const jobStatus = query.state.data?.ingestion_status;
+      const embeddingStatus = query.state.data?.embedding_status;
       return status === 'pending' ||
         status === 'indexing' ||
         status === 'queued' ||
         status === 'running' ||
         jobStatus === 'queued' ||
-        jobStatus === 'running'
-        ? 3000
+        jobStatus === 'running' ||
+        embeddingStatus === 'queued' ||
+        embeddingStatus === 'running'
+        ? 2000
         : false;
     },
   });
@@ -81,6 +93,37 @@ export default function App() {
     },
   });
 
+  const cancelMutation = useMutation({
+    mutationFn: (id: number) => cancelRepositoryIndexing(id),
+    onMutate: () => {
+      setReindexError(null);
+    },
+    onSuccess: (result, id) => {
+      setReindexNotice(result.message);
+      void queryClient.invalidateQueries({ queryKey: ['repository', id] });
+      void queryClient.invalidateQueries({ queryKey: ['repositories'] });
+    },
+    onError: (err) => {
+      setReindexError(err instanceof Error ? err.message : 'Could not stop indexing.');
+    },
+  });
+
+  const resumeEmbeddingsMutation = useMutation({
+    mutationFn: (id: number) => resumeRepositoryEmbeddings(id),
+    onMutate: () => {
+      setReindexError(null);
+      setReindexNotice(null);
+    },
+    onSuccess: (result, id) => {
+      setReindexNotice(result.message);
+      void queryClient.invalidateQueries({ queryKey: ['repository', id] });
+      void queryClient.invalidateQueries({ queryKey: ['repositories'] });
+    },
+    onError: (err) => {
+      setReindexError(err instanceof Error ? err.message : 'Could not resume background embeddings.');
+    },
+  });
+
   useEffect(() => {
     const currentJobStatus = repository?.ingestion_status ?? null;
     const prev = previousJobStatusRef.current;
@@ -90,6 +133,18 @@ export default function App() {
       void queryClient.invalidateQueries({ queryKey: ['recommendations', repository.id] });
     }
     previousJobStatusRef.current = currentJobStatus;
+
+    const currentEmbeddingStatus = repository?.embedding_status ?? null;
+    const prevEmbedding = previousEmbeddingStatusRef.current;
+    if (
+      (prevEmbedding === 'queued' || prevEmbedding === 'running') &&
+      currentEmbeddingStatus === 'succeeded' &&
+      repository
+    ) {
+      setReindexNotice(null);
+      void queryClient.invalidateQueries({ queryKey: ['repositories'] });
+    }
+    previousEmbeddingStatusRef.current = currentEmbeddingStatus;
   }, [queryClient, repository]);
 
   useEffect(() => {
@@ -134,6 +189,8 @@ export default function App() {
     setSearchQuery('');
     setSearchLatencyMs(null);
     setInspectedSymbolId(null);
+    setGraphLevel('file');
+    setGraphFileId(null);
     setReindexNotice(null);
     setReindexError(null);
     previousJobStatusRef.current = null;
@@ -188,15 +245,36 @@ export default function App() {
     }
   };
 
+  const triggerStopIndexing = () => {
+    if (!cancelMutation.isPending) {
+      cancelMutation.mutate(repository.id);
+    }
+  };
+
+  const triggerResumeEmbeddings = () => {
+    if (!resumeEmbeddingsMutation.isPending) {
+      resumeEmbeddingsMutation.mutate(repository.id);
+    }
+  };
+
   return (
     <div className="reposcope-app">
       <Sidebar
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={(tab) => {
+          if (tab === 'GRAPH' && activeTab !== 'GRAPH') {
+            setInspectedSymbolId(null);
+          }
+          setActiveTab(tab);
+        }}
         repository={repository}
         onChangeRepository={changeRepository}
         onReindex={triggerReindex}
+        onStopIndexing={triggerStopIndexing}
+        onResumeEmbeddings={triggerResumeEmbeddings}
         isReindexing={reindexMutation.isPending}
+        isStopping={cancelMutation.isPending}
+        isResumingEmbeddings={resumeEmbeddingsMutation.isPending}
       />
       <div className="reposcope-main-wrapper">
         <TopBar
@@ -212,14 +290,21 @@ export default function App() {
             <RepositoryOverview
               repository={repository}
               onAnalyzePR={() => setActiveTab('PR_IMPACT')}
-              onOpenGraph={(symbolId) => {
-                if (symbolId) setInspectedSymbolId(symbolId);
+              onOpenGraph={(symbolId, options) => {
+                setInspectedSymbolId(symbolId ?? null);
+                setGraphLevel(options?.level ?? (symbolId ? 'function' : 'file'));
+                setGraphFileId(options?.fileId ?? null);
                 setActiveTab('GRAPH');
               }}
               onOpenRecommendations={() => setActiveTab('RECOMMENDATIONS')}
               onOpenSearch={() => setActiveTab('SEARCH')}
+              onOpenAsk={() => setActiveTab('RAG')}
               onReindex={triggerReindex}
+              onStopIndexing={triggerStopIndexing}
+              onResumeEmbeddings={triggerResumeEmbeddings}
               isReindexing={reindexMutation.isPending}
+              isStopping={cancelMutation.isPending}
+              isResumingEmbeddings={resumeEmbeddingsMutation.isPending}
               reindexNotice={reindexNotice}
               reindexError={reindexError}
             />
@@ -239,6 +324,7 @@ export default function App() {
               repoName={repoName}
               query={searchQuery}
               onQueryChange={setSearchQuery}
+              hasEmbeddings={repository.embedded_chunks > 0}
               onSelectSymbol={(symbolId) => {
                 setInspectedSymbolId(symbolId);
                 setActiveTab('GRAPH');
@@ -247,10 +333,13 @@ export default function App() {
             />
           )}
           {activeTab === 'GRAPH' && (
-            <SymbolDetail
-              symbolId={inspectedSymbolId ?? 0}
+            <DependencyGraphScreen
+              key={`${repository.id}-${graphLevel}-${graphFileId ?? 'all'}-${inspectedSymbolId ?? 'map'}`}
               repoId={repository.id}
               repoName={repoName}
+              initialLevel={graphLevel}
+              initialFileId={graphFileId}
+              inspectedSymbolId={inspectedSymbolId}
               onSelectSymbol={setInspectedSymbolId}
               onBackToOverview={() => setActiveTab('OVERVIEW')}
             />

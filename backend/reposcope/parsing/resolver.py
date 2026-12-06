@@ -12,6 +12,7 @@ from reposcope.contracts.resolution import (
     ReferenceSite,
     make_reference_key,
 )
+from reposcope.parsing.ast_cache import cached_ast_parse
 from reposcope.parsing.binding_index import (
     BindingIndex,
     build_binding_index,
@@ -259,9 +260,11 @@ class _ReferenceCollector:
 
 def collect_references(
     binding_index: BindingIndex,
+    *,
+    _reuse_validated: bool = False,
 ) -> ReferenceCollection:
     """Collect references from a freshly validated analysis snapshot."""
-    owned_bindings = build_binding_index(
+    owned_bindings = binding_index if _reuse_validated else build_binding_index(
         binding_index.scope_index
     )
     references: list[CollectedReference] = []
@@ -269,9 +272,9 @@ def collect_references(
     for file_path, parsed_file in (
         owned_bindings.scope_index.repo_index.files_by_path.items()
     ):
-        tree = ast.parse(
+        tree = cached_ast_parse(
             parsed_file.source_text,
-            filename=file_path,
+            file_path,
         )
         collector = _ReferenceCollector(
             owned_bindings,

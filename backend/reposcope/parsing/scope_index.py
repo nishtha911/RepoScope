@@ -18,6 +18,7 @@ from typing import Iterator, Literal, Mapping
 
 from reposcope.contracts.parsing import ParsedSymbol
 from reposcope.contracts.resolution import ResolverTarget
+from reposcope.parsing.ast_cache import cached_ast_parse
 from reposcope.parsing.repo_index import (
     RepoIndex,
     RepoIndexError,
@@ -500,9 +501,9 @@ class _ScopeVisitor(ast.NodeVisitor):
         )
 
 
-def build_scope_index(repo_index: RepoIndex) -> ScopeIndex:
+def build_scope_index(repo_index: RepoIndex, *, _reuse_validated: bool = False) -> ScopeIndex:
     """Build scope metadata from a freshly validated repository view."""
-    owned_repo = build_repo_index(
+    owned_repo = repo_index if _reuse_validated else build_repo_index(
         list(repo_index.files_by_path.values()),
         source_roots=repo_index.source_roots,
     )
@@ -516,9 +517,9 @@ def build_scope_index(repo_index: RepoIndex) -> ScopeIndex:
         visitor = _ScopeVisitor(owned_repo, file_path)
 
         try:
-            tree = ast.parse(
+            tree = cached_ast_parse(
                 parsed_file.source_text,
-                filename=file_path,
+                file_path,
             )
         except SyntaxError as exc:
             raise RepoIndexError(

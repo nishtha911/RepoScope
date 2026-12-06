@@ -117,14 +117,55 @@ def test_reindex_endpoint_returns_404_when_missing(isolated_session):
     assert response.status_code == 404
 
 
+def test_cancel_endpoint_stops_active_jobs(isolated_session, monkeypatch):
+    existing = RepositoryORM(id=7, full_name="owner/repo", remote_url="https://github.com/owner/repo")
+    isolated_session.get.return_value = existing
+    cancelled = []
+    monkeypatch.setattr(repos, "cancel_active_jobs", lambda session, repo_id: cancelled.append(repo_id) or [91])
+
+    response = client.post("/api/repos/7/cancel")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    RegisterRepoResponse.model_validate(body)
+    assert cancelled == [7]
+    assert "Stopped indexing job 91" in body["message"]
+
+
+def test_cancel_endpoint_handles_no_active_job(isolated_session, monkeypatch):
+    existing = RepositoryORM(id=7, full_name="owner/repo", remote_url="https://github.com/owner/repo")
+    isolated_session.get.return_value = existing
+    monkeypatch.setattr(repos, "cancel_active_jobs", lambda session, repo_id: [])
+
+    response = client.post("/api/repos/7/cancel")
+    assert response.status_code == 200, response.text
+    assert "No active indexing job" in response.json()["message"]
+
+
+def test_resume_embeddings_queues_backfill_job_for_missing_chunks(isolated_session, monkeypatch):
+    existing = RepositoryORM(id=7, full_name="owner/repo", remote_url="https://github.com/owner/repo")
+    isolated_session.get.return_value = existing
+    isolated_session.scalar.side_effect = [
+        SimpleNamespace(id=14, status="ready"),  # ready snapshot
+        50,                                      # 50 missing chunks
+    ]
+    isolated_session.execute.return_value.mappings.return_value.one_or_none.return_value = None
+    keys = []
+    monkeypatch.setattr(repos, "enqueue_job", lambda s, r, k, **kw: keys.append(k) or 105)
+
+    response = client.post("/api/repos/7/embeddings/resume")
+    assert response.status_code == 202, response.text
+    assert "50 remaining chunks" in response.json()["message"]
+    assert len(keys) == 1 and keys[0].startswith("embed:14:")
+
+
 def test_list_repositories_deduplicates_and_orders_ready_first(isolated_session):
     now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
     r_dup = RepositoryORM(id=1, full_name="nishtha911/RepoScope", remote_url="https://github.com/nishtha911/RepoScope.git")
     r_ready = RepositoryORM(id=33, full_name="nishtha911/reposcope", remote_url="https://github.com/nishtha911/RepoScope")
     r_other = RepositoryORM(id=40, full_name="octocat/hello", remote_url="https://github.com/octocat/hello")
     snap_33 = SimpleNamespace(id=10, repository_id=33, status="ready", commit_sha="a" * 40, indexed_at=now)
-    job_33 = SimpleNamespace(id=50, repository_id=33, status="succeeded", progress_percent=100, progress_stage="ready", error_message=None)
-    job_40 = SimpleNamespace(id=51, repository_id=40, status="failed", progress_percent=20, progress_stage="embedding", error_message="EmbeddingQuotaError")
+    job_33 = SimpleNamespace(id=50, repository_id=33, idempotency_key="register:v1", status="succeeded", progress_percent=100, progress_stage="ready", error_message=None)
+    job_40 = SimpleNamespace(id=51, repository_id=40, idempotency_key="register:v1", status="failed", progress_percent=20, progress_stage="embedding", error_message="EmbeddingQuotaError")
 
     isolated_session.scalars.side_effect = [
         MagicMock(all=MagicMock(return_value=[r_other, r_ready, r_dup])),
@@ -132,8 +173,9 @@ def test_list_repositories_deduplicates_and_orders_ready_first(isolated_session)
         MagicMock(all=MagicMock(return_value=[job_40, job_33])),
     ]
     isolated_session.execute.side_effect = [
-        MagicMock(all=MagicMock(return_value=[(33, 18)])),   # file_counts
-        MagicMock(all=MagicMock(return_value=[(33, 140)])),  # symbol_counts
+        MagicMock(all=MagicMock(return_value=[(33, 18)])),       # file_counts
+        MagicMock(all=MagicMock(return_value=[(33, 140)])),      # symbol_counts
+        MagicMock(all=MagicMock(return_value=[(33, 140, 140)])), # chunk_totals
     ]
 
     response = client.get("/api/repos")

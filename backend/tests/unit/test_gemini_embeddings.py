@@ -177,3 +177,32 @@ def test_import_has_no_model_or_key_requirement(monkeypatch):
     monkeypatch.delenv("GEMINI_API_KEY")
     importlib.reload(embeddings)
     assert embeddings.MODEL_NAME == "gemini-embedding-001"
+
+
+def test_large_batch_uses_batch_embed_contents(monkeypatch):
+    calls = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append((str(request.url), body))
+        return httpx.Response(200, json={"embeddings": [{"values": VECTOR} for _ in body["requests"]]})
+
+    transport(monkeypatch, handler)
+    texts = [f"def fn_{i}(): return {i}" for i in range(10)]
+    actual = embeddings.embed_texts(texts, batch_size=10)
+    assert len(actual) == 10
+    assert len(calls) == 1
+    assert calls[0][0].endswith(":batchEmbedContents")
+    assert actual[0] == [1.0] + [0.0] * 383
+
+
+def test_batch_embed_waits_out_multiple_429_rate_limits(monkeypatch):
+    responses = iter([
+        httpx.Response(429, headers={"Retry-After": "12"}),
+        httpx.Response(429, headers={"Retry-After": "25"}),
+        httpx.Response(200, json={"embeddings": [{"values": VECTOR} for _ in range(10)]}),
+    ])
+    transport(monkeypatch, lambda _: next(responses))
+    actual = embeddings.embed_texts([f"def fn_{i}(): return {i}" for i in range(10)], batch_size=10)
+    assert len(actual) == 10
+    assert embeddings.time.sleep.call_count == 2
