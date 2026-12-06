@@ -125,7 +125,7 @@ export async function searchRepo({
   query,
   mode = 'hybrid',
   signal,
-  apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000/api',
+  apiBase = import.meta.env.VITE_API_BASE_URL || '/api',
 }: SearchRepoOptions): Promise<SearchResponse> {
   if (!positive(repoId)) {
     throw new Error('Select a valid numeric repository ID.');
