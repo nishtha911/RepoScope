@@ -159,16 +159,9 @@ def _embedding_progress_fields(
             "embedding_progress_percent": 0,
             "embedding_error": None,
         }
-    pct = 100 if embedded >= total else int((embedded / total) * 100)
+    pct = 100 if embedded >= total else min(99, int((embedded / total) * 100))
     if embed_job is not None:
-        raw_pct = getattr(embed_job, "progress_percent", 0) or 0
-        if embedded >= total:
-            emb_status = "succeeded"
-            pct = 100
-        else:
-            emb_status = embed_job.status
-            if embed_job.status == "running":
-                pct = max(pct, min(99, raw_pct))
+        emb_status = "succeeded" if embedded >= total else embed_job.status
         return {
             "total_chunks": total,
             "embedded_chunks": embedded,
@@ -469,7 +462,7 @@ def resume_repo_embeddings(repo_id: PathID) -> RegisterRepoResponse:
                 status="pending",
                 message="All repository chunks are already embedded",
             )
-        job_id = enqueue_job(session, repo_id, f"embed:{snapshot.id}:{uuid4().hex}", max_attempts=3)
+        job_id = enqueue_job(session, repo_id, f"embed:{snapshot.id}:{uuid4().hex}", max_attempts=8)
         return RegisterRepoResponse(
             repo_id=record.id,
             status="pending",

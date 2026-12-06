@@ -289,13 +289,19 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
         services.progress(job, pct, stage)
         last_reported = (pct, stage)
 
+    effective_max_job_seconds = (
+        max(float(max_job_seconds), 14400.0)
+        if job.idempotency_key.startswith("embed:") and max_job_seconds >= 60
+        else float(max_job_seconds)
+    )
+
     def checkpoint():
         nonlocal last_active_check
         heartbeat.check()
         if stop.is_set():
             raise WorkerStopped()
         now = time.monotonic()
-        if now - started > max_job_seconds:
+        if now - started > effective_max_job_seconds:
             raise JobDeadlineExceeded()
         if services.is_active is not None and now - last_active_check >= 3.0:
             last_active_check = now
@@ -308,7 +314,7 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
         if job.idempotency_key.startswith("embed:"):
             if services.embed_backfill is None:
                 raise RuntimeError("Embedding backfill service is not configured")
-            report_progress(1, "embedding")
+            report_progress(0, "embedding")
             backfill = services.embed_backfill(job, check_cancelled=checkpoint, on_progress=report_progress)
             heartbeat.stop()
             outcome = WorkerOutcome(status="succeeded", job_id=job.id, published=backfill)

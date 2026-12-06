@@ -163,3 +163,29 @@ def test_worker_routes_embed_jobs_without_cloning(tmp_path):
     outcome = run_once(services, tmp_path)
     assert outcome.status == "succeeded"
     assert embed_calls == [8]
+
+
+def test_budgeted_batch_selection_trims_and_caps_chars():
+    rows = [(1, "a" * 9000), (2, "b" * 5000), (3, "c" * 5000), (4, "d" * 5000)]
+    ids, texts, total_chars = embedding_backfill._select_budgeted_batch(
+        rows, max_batch_chars=12000, max_text_chars=6000
+    )
+    assert ids == [1, 2]
+    assert len(texts[0]) == 6000
+    assert len(texts[1]) == 5000
+    assert total_chars == 11000
+
+
+def test_embedding_progress_fields_reflects_actual_chunks_without_oscillating():
+    from reposcope.api.repos import _embedding_progress_fields
+
+    running_job = SimpleNamespace(status="running", progress_percent=1, error_message="EmbeddingQuotaError")
+    queued_job = SimpleNamespace(status="queued", progress_percent=1, error_message="EmbeddingQuotaError")
+
+    running = _embedding_progress_fields(10940, 0, running_job)
+    queued = _embedding_progress_fields(10940, 0, queued_job)
+
+    assert running["embedding_progress_percent"] == 0
+    assert queued["embedding_progress_percent"] == 0
+    assert _embedding_progress_fields(10940, 220, running_job)["embedding_progress_percent"] == 2
+

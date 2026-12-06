@@ -300,7 +300,7 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
         # Last write checks the database clock. Failure rolls back ALL index writes.
         mark_job_succeeded(session, job)
         if not vectors and not job.idempotency_key.startswith("embed:"):
-            enqueue_job(session, job.repository_id, f"embed:{snapshot_id}:{uuid4().hex}", max_attempts=3)
+            enqueue_job(session, job.repository_id, f"embed:{snapshot_id}:{uuid4().hex}", max_attempts=8)
     return PublishedIndex(snapshot_id=snapshot_id, file_count=len(files),
         symbol_count=len(symbols), chunk_count=len(chunks), edge_count=len(edges),
         skipped_non_symbol_edges=skipped, reused=reused)
