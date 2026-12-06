@@ -59,6 +59,26 @@ def _failure(message):
     raise CitationValidationError(message)
 
 
+def _quote_matches_source(quote: str, source_text: str) -> bool:
+    """Verify exact substring match or verbatim multi-line code across blank/indent shifts."""
+    if quote in source_text:
+        return True
+    q_lines = [line.strip() for line in quote.splitlines() if line.strip()]
+    if not q_lines or sum(len(line) for line in q_lines) < 8:
+        return False
+    if len(q_lines) == 1:
+        return q_lines[0] in source_text
+    s_lines = [line.strip() for line in source_text.splitlines() if line.strip()]
+    span = len(q_lines)
+    for start in range(len(s_lines) - span + 1):
+        window = s_lines[start:start + span]
+        first_ok = window[0] == q_lines[0] or (len(q_lines[0]) >= 4 and window[0].endswith(q_lines[0]))
+        last_ok = window[-1] == q_lines[-1] or (len(q_lines[-1]) >= 4 and window[-1].startswith(q_lines[-1]))
+        if first_ok and last_ok and window[1:-1] == q_lines[1:-1]:
+            return True
+    return False
+
+
 def validate_answer(draft, pack: EvidencePack) -> ValidatedAnswer:
     """Validate fresh output OR a cache hit against the actual evidence pack.
 
@@ -100,7 +120,7 @@ def validate_answer(draft, pack: EvidencePack) -> ValidatedAnswer:
             quote = support.quote
             if len(quote.strip()) < 8 or not re.search(r"[A-Za-z0-9_]", quote):
                 _failure("Supporting quote is empty or trivial")
-            if quote not in entry.source.text:
+            if not _quote_matches_source(quote, entry.source.text):
                 _failure("Supporting quote does not match the cited source")
             identity = (support.evidence_id, quote)
             if identity in seen:

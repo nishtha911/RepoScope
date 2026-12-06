@@ -145,3 +145,9 @@ def test_exact_quote_is_not_a_semantic_truth_guarantee(draft, pack):
 def test_schema_is_closed_and_requires_all_top_level_fields():
     assert ANSWER_SCHEMA["additionalProperties"] is False
     assert set(ANSWER_SCHEMA["required"]) == {"claims", "gaps", "insufficient_evidence"}
+
+
+def test_multiline_quote_tolerates_blank_line_and_indent_normalization(draft, pack):
+    draft["claims"][0]["citations"][0]["quote"] = '"""Get a thought."""\n        return \'hmmm...\''
+    result = validate_answer(draft, pack)
+    assert len(result.evidence) == 1
