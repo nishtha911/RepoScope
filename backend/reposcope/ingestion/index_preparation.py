@@ -3,6 +3,7 @@
 Initial scope: supported UTF-8 Python definitions only. This is NOT a worker,
 full multi-language indexer, or historical-snapshot publication mechanism.
 """
+import ast
 from dataclasses import dataclass
 from hashlib import sha256
 from math import isfinite
@@ -78,6 +79,14 @@ def _validate_embeddings(rows, expected: int) -> tuple[tuple[float, ...], ...]:
         raise IndexPreparationError("Embedding count, dimension, or values are invalid") from exc
 
 
+def _is_test_path(relative_path: str) -> bool:
+    parts = relative_path.lower().split("/")
+    if any(part in {"tests", "test", "testing"} for part in parts[:-1]):
+        return True
+    filename = parts[-1]
+    return filename.startswith("test_") or filename.endswith("_test.py")
+
+
 def prepare_python_index(
     repository_path: Path | str,
     *,
@@ -85,10 +94,11 @@ def prepare_python_index(
     resolver: Callable | None = None,
     check_cancelled: Callable[[], None] | None = None,
     source_roots: tuple[str, ...] = (".",),
-    max_python_files: int = 1000,
-    max_source_bytes: int = 50 * 1024 * 1024,
-    max_chunks: int = 10000,
-    embedding_batch_size: int = 32,
+    max_python_files: int = 5000,
+    max_source_bytes: int = 100 * 1024 * 1024,
+    max_chunks: int = 60000,
+    embedding_batch_size: int = 100,
+    include_tests: bool | None = None,
 ) -> PreparedPythonIndex:
     """Build a bounded index in memory; injectable services make tests offline.
 
@@ -111,13 +121,29 @@ def prepare_python_index(
     python_files = [item for item in scanned if item.extension == ".py"]
     if not python_files:
         raise IndexPreparationError("No supported Python files were found")
+    # For very large repositories (>1000 Python files), focus on non-test source
+    # files automatically so resolution and embedding stay within job budgets.
+    if include_tests is False or (
+        include_tests is None and max_python_files > 1000 and len(python_files) > 1000
+    ):
+        core_files = [item for item in python_files if not _is_test_path(item.relative_path)]
+        if core_files:
+            python_files = core_files
     if len(python_files) > max_python_files:
-        raise IndexPreparationError("Python file count exceeds the configured limit")
-    if sum(item.size_bytes for item in python_files) > max_source_bytes:
-        raise IndexPreparationError("Python source size exceeds the configured limit")
+        raise IndexPreparationError(
+            f"Python file count ({len(python_files)}) exceeds the configured limit ({max_python_files})"
+        )
+    total_python_bytes = sum(item.size_bytes for item in python_files)
+    if total_python_bytes > max_source_bytes:
+        raise IndexPreparationError(
+            f"Python source size ({total_python_bytes} bytes) exceeds the configured limit ({max_source_bytes})"
+        )
 
     parsed_files, chunks = [], []
     redacted_count = 0
+    allow_skip_broken = len(python_files) > 1
+    first_parse_error = False
+    use_default_resolver = resolver is None
     for item in python_files:
         check()
         raw = _read_scanned_file(root, item)
@@ -127,25 +153,65 @@ def prepare_python_index(
         # Existing multiline redaction can collapse source lines. Refuse rather
         # than publish citations with incorrect original-file line numbers.
         if safe.count(b"\n") != raw.count(b"\n"):
-            raise IndexPreparationError("Redaction changed source line numbering")
+            if not allow_skip_broken:
+                raise IndexPreparationError("Redaction changed source line numbering")
+            continue
         redacted_count += safe != raw
         try:
             parsed = parse_python(safe, file_path=item.relative_path)
+            if use_default_resolver and allow_skip_broken:
+                if "\r" in parsed.source_text.replace("\r\n", ""):
+                    continue
+                ast.parse(parsed.source_text, filename=item.relative_path)
             drafts = build_symbol_chunks(parsed)
         except Exception as exc:
-            raise IndexPreparationError("Python parsing or chunk construction failed") from exc
+            # Large repositories (e.g. Django) include intentional syntax-error test
+            # fixtures or newer Python syntax; skip isolated unparseable files.
+            if not allow_skip_broken:
+                raise IndexPreparationError("Python parsing or chunk construction failed") from exc
+            first_parse_error = True
+            continue
         parsed_files.append(parsed)
         chunks.extend(drafts)
         if len(chunks) > max_chunks:
-            raise IndexPreparationError("Chunk count exceeds the configured limit")
+            raise IndexPreparationError(
+                f"Chunk count ({len(chunks)}) exceeds the configured limit ({max_chunks})"
+            )
+    if not parsed_files:
+        if first_parse_error:
+            raise IndexPreparationError("Python parsing or chunk construction failed")
+        raise IndexPreparationError("Redaction changed source line numbering")
     if not chunks:
         raise IndexPreparationError("No indexable Python definitions were found")
 
     check()
     if resolver is None:
+        from reposcope.parsing.repo_index import RepoIndexError
         from reposcope.parsing.resolver_pipeline import analyze_python_files
         resolver = analyze_python_files
-    analysis = resolver(parsed_files, source_roots=source_roots)
+        for _ in range(min(32, len(parsed_files))):
+            try:
+                analysis = resolver(parsed_files, source_roots=source_roots)
+                break
+            except RepoIndexError as exc:
+                if not exc.file_path or len(parsed_files) <= 1:
+                    raise IndexPreparationError(
+                        f"Python resolution failed ({exc.code})"
+                    ) from exc
+                bad_keys = {
+                    sym.local_key
+                    for pf in parsed_files
+                    if pf.file_path == exc.file_path
+                    for sym in pf.symbols
+                }
+                parsed_files = [pf for pf in parsed_files if pf.file_path != exc.file_path]
+                chunks = [c for c in chunks if c.symbol_key not in bad_keys]
+        else:
+            raise IndexPreparationError("Too many files failed Python AST resolution")
+        if not parsed_files or not chunks:
+            raise IndexPreparationError("No indexable Python definitions were found")
+    else:
+        analysis = resolver(parsed_files, source_roots=source_roots)
     check()
     if embedder is None:
         from reposcope.retrieval.embeddings import embed_texts

@@ -10,6 +10,7 @@ from reposcope.contracts.detection import (
     DetectedModel,
     DetectionResult,
 )
+from reposcope.parsing.ast_cache import cached_ast_parse
 from reposcope.parsing.detectors import (
     _SQLALCHEMY_BASE_FACTORIES,
     _class_assignment,
@@ -44,7 +45,7 @@ def detect_repository_models(parsed_files, resolution_results):
             families[model.symbol_key] = model.framework
 
         try:
-            tree = ast.parse(parsed.source_text)
+            tree = cached_ast_parse(parsed.source_text, parsed.file_path)
         except SyntaxError:
             continue
 

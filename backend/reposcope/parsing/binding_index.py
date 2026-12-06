@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Iterator, Literal, Mapping
 
 from reposcope.contracts.resolution import ResolverTarget
+from reposcope.parsing.ast_cache import cached_ast_parse
 from reposcope.parsing.declaration_index import (
     DeclarationKind,
     ImportInfo,
@@ -603,9 +604,13 @@ class _BindingCollector(_DeclarationCollector):
             self.emit(node, "namespace_mutation", None)
 
 
-def build_binding_index(scope_index: ScopeIndex) -> BindingIndex:
+def build_binding_index(
+    scope_index: ScopeIndex,
+    *,
+    _reuse_validated: bool = False,
+) -> BindingIndex:
     """Collect static bindings, including storage-scope routing."""
-    declarations = build_declaration_index(scope_index)
+    declarations = build_declaration_index(scope_index, _reuse_validated=_reuse_validated)
     scopes = declarations.scope_index
     directives = declarations.directives_by_scope
 
@@ -619,7 +624,7 @@ def build_binding_index(scope_index: ScopeIndex) -> BindingIndex:
             directives,
         )
         collector.visit(
-            ast.parse(parsed_file.source_text, filename=file_path)
+            cached_ast_parse(parsed_file.source_text, file_path)
         )
         pending.extend(collector.pending)
         paths.update(collector.paths)

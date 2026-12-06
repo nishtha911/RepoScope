@@ -183,7 +183,7 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
         session_factory = SessionLocal
     with session_factory.begin() as session:
         session.execute(text("SET LOCAL lock_timeout = '5s'"))
-        session.execute(text("SET LOCAL statement_timeout = '60s'"))
+        session.execute(text("SET LOCAL statement_timeout = '180s'"))
         repository = session.scalar(select(Repository).where(Repository.id == job.repository_id).with_for_update())
         if repository is None:
             raise PublicationConflictError("Repository no longer exists")
@@ -235,19 +235,28 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
                 snapshot.status = "indexing"
                 snapshot.error_message = None
             file_ids, symbol_ids = {}, {}
-            for path in sorted(files):
-                file = File(repository_id=job.repository_id, snapshot_id=snapshot.id,
-                            path=path, language="python")
-                session.add(file)
-                session.flush()
-                file_ids[path] = file.id
-            for key, (path, symbol) in symbols.items():
-                record = Symbol(file_id=file_ids[path], name=symbol.name,
-                    qualname=symbol.qualname, kind=symbol.kind,
-                    start_line=symbol.start_line, end_line=symbol.end_line)
-                session.add(record)
-                session.flush()
-                symbol_ids[key] = record.id
+            sorted_paths = sorted(files)
+            file_records = [
+                File(repository_id=job.repository_id, snapshot_id=snapshot.id,
+                     path=path, language="python")
+                for path in sorted_paths
+            ]
+            session.add_all(file_records)
+            session.flush()
+            for path, file_rec in zip(sorted_paths, file_records):
+                file_ids[path] = file_rec.id
+
+            symbol_items = list(symbols.items())
+            symbol_records = [
+                Symbol(file_id=file_ids[path], name=symbol.name,
+                       qualname=symbol.qualname, kind=symbol.kind,
+                       start_line=symbol.start_line, end_line=symbol.end_line)
+                for _, (path, symbol) in symbol_items
+            ]
+            session.add_all(symbol_records)
+            session.flush()
+            for (key, _), sym_rec in zip(symbol_items, symbol_records):
+                symbol_ids[key] = sym_rec.id
             session.add_all([Chunk(symbol_id=symbol_ids[key], repo_id=job.repository_id,
                 text=chunk.text, embedding=list(vectors[key])) for key, chunk in chunks.items()])
             session.add_all([Edge(source_symbol_id=symbol_ids[source],

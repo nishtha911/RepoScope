@@ -272,15 +272,20 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
         outcome = WorkerOutcome(status="lease_lost", job_id=job.id, error_type="LeaseLostError")
     except Exception as exc:
         heartbeat.stop()
-        # Never persist or log raw exception messages, source text, Git stderr,
-        # repository URLs, connection URLs, or exception chains.
+        # Never persist or log raw exception messages from untrusted/network/DB
+        # layers; only include fixed internal messages from IndexPreparationError.
         error_type = type(exc).__name__
         if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,99}", error_type):
             error_type = "WorkerError"
+        sanitized_message = (
+            f"{error_type}: {exc}"[:500]
+            if error_type == "IndexPreparationError" and str(exc).strip()
+            else error_type
+        )
         try:
             heartbeat.check()
             delay = 0 if isinstance(exc, WorkerStopped) else min(30 * 2 ** (job.attempts - 1), 900)
-            state = services.fail(job, error_type, delay)
+            state = services.fail(job, sanitized_message, delay)
             status = "interrupted" if isinstance(exc, WorkerStopped) else state
             outcome = WorkerOutcome(status=status, job_id=job.id, error_type=error_type)
         except LeaseLostError:
