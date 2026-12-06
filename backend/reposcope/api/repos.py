@@ -2,6 +2,7 @@
 import re
 import hashlib
 from typing import Annotated, Literal
+from starlette.concurrency import run_in_threadpool
 from uuid import uuid4
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import aliased
@@ -18,6 +19,10 @@ from reposcope.contracts.api import (
 )
 from reposcope.contracts.evidence import Evidence
 from reposcope.contracts.pr_report import PRImpactReport
+from reposcope.impact.pr_service import (
+    PRInputError, PRNotFoundError, PRNotReadyError, PRUpstreamError,
+    compute_pr_impact, summarize_pr_facts,
+)
 from reposcope.contracts.vocabulary import Direction, EdgeKind, SymbolKind
 from typing import get_args
 from reposcope.db.session import SessionLocal
@@ -25,7 +30,8 @@ from reposcope.graph.repo_graph_query import (
     GraphRepositoryNotFoundError,
     build_repository_graph,
 )
-from reposcope.ingestion.index_preparation import INDEX_VERSION
+from reposcope.retrieval.embeddings import get_index_version
+INDEX_VERSION = get_index_version()
 from reposcope.jobs.queue import cancel_active_jobs, enqueue_job
 from reposcope.models import (
     Chunk,
@@ -195,10 +201,11 @@ def _enqueue_registration_or_retry(
     if active is not None:
         return int(active["id"]), str(active["status"]), True
 
+    current_version = get_index_version()
     key = (
-        f"reindex:{INDEX_VERSION}:{uuid4().hex}"
+        f"reindex:{current_version}:{uuid4().hex}"
         if (force_reindex or has_existing_files)
-        else f"register:{INDEX_VERSION}"
+        else f"register:{current_version}"
     )
     job_id = enqueue_job(session, repo_id, key, max_attempts=3)
     job_status = session.execute(
@@ -207,7 +214,7 @@ def _enqueue_registration_or_retry(
     ).scalar_one()
     if job_status not in {"queued", "running"}:
         # Prior registration job finished (failed or superseded); enqueue a fresh reindex job.
-        retry_key = f"reindex:{INDEX_VERSION}:{uuid4().hex}"
+        retry_key = f"reindex:{current_version}:{uuid4().hex}"
         job_id = enqueue_job(session, repo_id, retry_key, max_attempts=3)
         job_status = session.execute(
             text("SELECT status FROM ingestion_jobs WHERE id=:id"),
@@ -450,6 +457,21 @@ def resume_repo_embeddings(repo_id: PathID) -> RegisterRepoResponse:
                 status="pending",
                 message=f"Embedding job {active['id']} is already {active['status']}",
             )
+        current_version = get_index_version()
+        snapshot_version = getattr(snapshot, "index_version", None)
+        if isinstance(snapshot_version, str) and snapshot_version != current_version:
+            embedded_count = session.scalar(
+                select(func.count(Chunk.id)).where(
+                    Chunk.repo_id == repo_id,
+                    Chunk.embedding.is_not(None),
+                )
+            ) or 0
+            if embedded_count > 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Repository uses another embedding provider; click Re-Index to rebuild embeddings",
+                )
+            snapshot.index_version = current_version
         missing_count = session.scalar(
             select(func.count(Chunk.id)).where(
                 Chunk.repo_id == repo_id,
@@ -640,121 +662,32 @@ async def ask_repo(repo_id: PathID, payload: AskRequest) -> AskResponse:
 
 
 @router.post("/repos/{repo_id}/pr-impact", response_model=PRImpactReport)
-def pr_impact(repo_id: PathID, payload: PRImpactRequest) -> PRImpactReport:
-    if payload.patch and not payload.pr_url:
-        line_count = len(payload.patch.splitlines())
-        changed_paths = re.findall(
-            r"^\+\+\+ b/(.+)$", payload.patch, flags=re.MULTILINE
-        )
-        changed_paths = [path for path in changed_paths if path != "/dev/null"]
-        analysis_key = _pr_analysis_key(payload)
+async def pr_impact(repo_id: PathID, payload: PRImpactRequest) -> PRImpactReport:
+    analysis_key = _pr_analysis_key(payload)
+
+    def _run_analysis():
         with SessionLocal() as session:
-            repository = session.get(RepositoryRecord, repo_id)
-            if repository is None:
-                raise HTTPException(status_code=404, detail="Repository was not found")
-
-            changed_symbols = session.execute(
-                select(Symbol, File.path)
-                .join(File, Symbol.file_id == File.id)
-                .where(File.repository_id == repo_id)
-                .where(File.path.in_(changed_paths))
-            ).all() if changed_paths else []
-            changed_ids = [symbol.id for symbol, _ in changed_symbols]
-
-            tested_rows = session.execute(
-                select(Edge, Symbol, File.path)
-                .join(Symbol, Symbol.id == Edge.target_symbol_id)
-                .join(File, File.id == Symbol.file_id)
-                .where(Edge.source_symbol_id.in_(changed_ids))
-                .where(Edge.kind == "TESTED_BY")
-            ).all() if changed_ids else []
-            tested_ids = {edge.source_symbol_id for edge, _, _ in tested_rows}
-
-            impacted_tests = [
-                {
-                    "id": str(test_symbol.id),
-                    "test_name": test_symbol.qualname or test_symbol.name,
-                    "file_path": test_path,
-                    "confidence": edge.confidence if edge.confidence is not None else 0.0,
-                }
-                for edge, test_symbol, test_path in tested_rows
-            ]
-            missing_tests = [
-                {
-                    "symbol_id": symbol.id,
-                    "symbol_name": symbol.qualname or symbol.name,
-                    "file_path": path,
-                    "reason": "No TESTED_BY edge exists in the indexed graph.",
-                }
-                for symbol, path in changed_symbols
-                if symbol.id not in tested_ids and symbol.kind in ("function", "method", "class")
-            ]
-
-            endpoint_rows = session.execute(
-                select(Symbol, File.path, Edge.confidence)
-                .join(File, Symbol.file_id == File.id)
-                .join(
-                    Edge,
-                    Edge.target_symbol_id == Symbol.id,
-                )
-                .where(File.repository_id == repo_id)
-                .where(Edge.kind == "EXPOSES")
-                .where(Edge.source_symbol_id.in_(changed_ids))
-            ).all()
-            direct_endpoint_rows = session.execute(
-                select(Symbol, File.path)
-                .join(File, Symbol.file_id == File.id)
-                .where(File.repository_id == repo_id)
-                .where(Symbol.id.in_(changed_ids))
-                .where(Symbol.kind == "endpoint")
-            ).all() if changed_ids else []
-            impacted_endpoints = [
-                {
-                    "method": _endpoint_method(symbol.name),
-                    "route": symbol.name,
-                    "handler_name": symbol.qualname or symbol.name,
-                    "file_path": path,
-                    "confidence": confidence if confidence is not None else 0.0,
-                }
-                for symbol, path, confidence in endpoint_rows
-            ]
-            impacted_endpoints.extend(
-                {
-                    "method": _endpoint_method(symbol.name),
-                    "route": symbol.name,
-                    "handler_name": symbol.qualname or symbol.name,
-                    "file_path": path,
-                    "confidence": 1.0,
-                }
-                for symbol, path in direct_endpoint_rows
+            return compute_pr_impact(
+                session,
+                repo_id,
+                pr_url=str(payload.pr_url) if payload.pr_url else None,
+                patch=payload.patch,
+                analysis_key=analysis_key,
             )
-            feedback = session.scalar(
-                select(PRImpactFeedback.action)
-                .where(PRImpactFeedback.repository_id == repo_id)
-                .where(PRImpactFeedback.analysis_key == analysis_key)
-                .order_by(PRImpactFeedback.id.desc())
-            ) or "pending"
 
-        return PRImpactReport(
-            pr_url=None,
-            patch_name="Pasted Git Patch",
-            risk_level="MEDIUM" if line_count > 50 else "LOW",
-            risk_score=min(round(0.02 + line_count * 0.003, 2), 0.75),
-            files_changed_count=len(changed_paths),
-            impacted_symbols_count=len(changed_symbols),
-            affected_endpoints_count=len(impacted_endpoints),
-            impacted_tests_count=len(impacted_tests),
-            summary=f"Analyzed {line_count} changed lines against the indexed repository graph.",
-            impacted_tests=impacted_tests,
-            missing_tests=missing_tests,
-            impacted_endpoints=impacted_endpoints,
-            feedback=feedback,
-        )
+    try:
+        prepared = await run_in_threadpool(_run_analysis)
+    except PRNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except PRNotReadyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except PRInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    except PRUpstreamError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from None
 
-    raise HTTPException(
-        status_code=501,
-        detail="PR URL analysis is unavailable; submit the patch produced by the repository provider.",
-    )
+    summary = await summarize_pr_facts(prepared.facts)
+    return PRImpactReport(**prepared.report_kwargs, summary=summary)
 
 
 def _pr_analysis_key(payload: PRImpactRequest) -> str:
@@ -762,11 +695,6 @@ def _pr_analysis_key(payload: PRImpactRequest) -> str:
         return str(payload.pr_url)
     digest = hashlib.sha256((payload.patch or "").encode("utf-8")).hexdigest()
     return f"patch:{digest}"
-
-
-def _endpoint_method(name: str) -> str:
-    method = name.split(" ", 1)[0].upper()
-    return method if method in {"GET", "POST", "PUT", "DELETE", "PATCH"} else "UNKNOWN"
 
 
 @router.post("/repos/{repo_id}/pr-impact/feedback", response_model=FeedbackResponse)

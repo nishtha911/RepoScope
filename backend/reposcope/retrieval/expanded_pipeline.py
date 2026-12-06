@@ -64,6 +64,7 @@ def search_chunks_hybrid_expanded(
     seed_limit: int = 8, max_depth: int = 2,
     max_neighbors_per_seed: int = 20, max_expanded_symbols: int = 80,
     max_expansions: int = 10_000, min_confidence: float = 0.0,
+    include_vector: bool = True,
 ) -> ExpandedRetrievalResult:
     """Preserve original ranked hits and separately return expanded context.
 
@@ -92,8 +93,11 @@ def search_chunks_hybrid_expanded(
     query = query.strip()
     if not query:
         return ExpandedRetrievalResult((), empty, ())
-    hits = tuple(_hybrid_search(session, repo_id=repo_id, query=query, limit=limit,
-                                candidate_limit=candidate_limit, k=k))
+    hybrid_kwargs = dict(repo_id=repo_id, query=query, limit=limit,
+                         candidate_limit=candidate_limit, k=k)
+    if not include_vector:
+        hybrid_kwargs["include_vector"] = False
+    hits = tuple(_hybrid_search(session, **hybrid_kwargs))
     if not hits:
         return ExpandedRetrievalResult((), empty, ())
     graph = _load_graph(session, repo_id)

@@ -26,6 +26,7 @@ export interface ChatMessage {
   timestamp: number;
   isStreaming?: boolean;
   citations?: Record<string, CitationEvidence>;
+  gaps?: string[];
   error?: string;
   latencyMs?: number;
   /** Per-stage breakdown received from the API (online mode only) */

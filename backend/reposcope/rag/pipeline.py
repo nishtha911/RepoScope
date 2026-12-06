@@ -77,9 +77,19 @@ def _source_parts(raw, metadata):
     if (metadata["kind"] == "class") != isinstance(node,ast.ClassDef):
         raise ValueError("Chunk definition kind does not match stored symbol")
     offset = metadata["start_line"] - node.lineno
-    if node.end_lineno is None or offset + node.end_lineno != metadata["end_line"]:
-        raise ValueError("Chunk cannot be aligned with the stored definition range")
     count = body.count("\n") + (0 if body.endswith("\n") else 1)
+    if node.end_lineno is None:
+        raise ValueError("Chunk cannot be aligned with the stored definition range")
+    if offset + node.end_lineno != metadata["end_line"]:
+        # Tree-sitter includes trailing comments/blank lines inside a definition
+        # block, whereas stdlib ast.end_lineno stops at the last statement.
+        trailing_lines = body.splitlines()[node.end_lineno:]
+        if not (
+            offset + count == metadata["end_line"]
+            and trailing_lines
+            and all(not line.strip() or line.lstrip().startswith("#") for line in trailing_lines)
+        ):
+            raise ValueError("Chunk cannot be aligned with the stored definition range")
     start, end = offset + 1, offset + count
     if start < 1 or end < start:
         raise ValueError("Invalid aligned content range")

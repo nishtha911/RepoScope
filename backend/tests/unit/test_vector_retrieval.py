@@ -29,7 +29,8 @@ def fake_embeddings(monkeypatch):
 
 
 def make_session(dialect_name="postgresql"):
-    from reposcope.retrieval.gemini_embeddings import INDEX_VERSION
+    from reposcope.retrieval import vector
+    INDEX_VERSION = vector.get_index_version()
 
     session = Mock()
     session.get_bind.return_value = SimpleNamespace(

@@ -197,8 +197,15 @@ def build_services(session_factory) -> WorkerServices:
             return repository.remote_url
 
     def publish(job, prepared, commit_sha):
-        return publish_prepared_index(job, prepared, commit_sha=commit_sha,
-                                      session_factory=session_factory)
+        published = publish_prepared_index(job, prepared, commit_sha=commit_sha,
+                                           session_factory=session_factory)
+        if not published.reused:
+            from reposcope.recommendations.snapshot_publisher import publish_snapshot_recommendations
+            with session_factory.begin() as rec_session:
+                if rec_session.get_bind().dialect.name == "postgresql":
+                    rec_session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+                publish_snapshot_recommendations(rec_session, job.repository_id, published.snapshot_id)
+        return published
 
     def progress(job, pct, stage):
         from sqlalchemy import text

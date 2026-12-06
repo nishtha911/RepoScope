@@ -115,14 +115,23 @@ export const CodebaseChat: React.FC<Props> = ({
           const elapsed = Math.round(performance.now() - startTime);
 
           if (!response.ok) {
-            throw new Error(
-              `API returned status ${response.status}: ${response.statusText}`,
-            );
+            let detail = response.statusText;
+            try {
+              const errBody = await response.json() as {
+                detail?: string;
+                error?: { message?: string };
+              };
+              detail = errBody?.error?.message || errBody?.detail || detail;
+            } catch {
+              // Keep HTTP statusText when body is not JSON
+            }
+            throw new Error(`API returned status ${response.status}: ${detail}`);
           }
 
           const data = await response.json() as {
             answer?: string;
             content?: string;
+            gaps?: string[];
             citations?: Record<string, CitationEvidence>;
             evidence?: Array<{
               evidence_id: string;
@@ -162,6 +171,7 @@ export const CodebaseChat: React.FC<Props> = ({
                     content,
                     isStreaming: false,
                     citations,
+                    gaps: Array.isArray(data.gaps) ? data.gaps : undefined,
                     latencyMs: elapsed,
                     timings: data.timings,
                   }
@@ -293,6 +303,27 @@ export const CodebaseChat: React.FC<Props> = ({
                         className="chat-bubble__streaming-cursor"
                         aria-label="Streaming in progress"
                       />
+                    )}
+                    {!message.isStreaming && message.gaps && message.gaps.length > 0 && (
+                      <div
+                        style={{
+                          marginTop: '10px',
+                          padding: '8px 10px',
+                          border: '1px solid #cbd5e1',
+                          backgroundColor: '#f8fafc',
+                          fontSize: '0.78rem',
+                          color: '#334155',
+                        }}
+                      >
+                        <strong style={{ display: 'block', marginBottom: '4px', fontSize: '0.72rem', letterSpacing: '0.04em' }}>
+                          EVIDENCE NOTES
+                        </strong>
+                        <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                          {message.gaps.map((gap, index) => (
+                            <li key={`${message.id}-gap-${index}`}>{gap}</li>
+                          ))}
+                        </ul>
+                      </div>
                     )}
                   </div>
 
@@ -433,7 +464,11 @@ export const CodebaseChat: React.FC<Props> = ({
       {/* QUICK PROMPT STARTER CHIPS */}
       <div className="codebase-chat__starters">
         <span className="codebase-chat__starters-label">SUGGESTIONS:</span>
-        {['What are the highest-risk symbols?', 'How does the repository index work?', 'Which endpoints have test gaps?'].map((prompt) => (
+        {[
+          'What is the main workflow and entry point?',
+          'Which API routes or core functions exist?',
+          'How do the key functions interact with each other?',
+        ].map((prompt) => (
           <button
             key={prompt}
             type="button"

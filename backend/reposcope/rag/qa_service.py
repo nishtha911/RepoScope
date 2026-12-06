@@ -5,7 +5,7 @@ is structural, not a guarantee of semantic entailment or runtime correctness.
 """
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 from sqlalchemy import select, text
@@ -14,11 +14,16 @@ from starlette.concurrency import run_in_threadpool
 from reposcope.contracts.api import AskResponse
 from reposcope.integrations.llm import LLMClient, LLMRequest
 from reposcope.integrations.llm_cache import MemoryLLMCache
-from reposcope.models import Repository, RepositorySnapshot
+from reposcope.models import Chunk, Repository, RepositorySnapshot
 from reposcope.rag.evidence_pack import EvidencePack, _validated, serialize_evidence_pack
 from reposcope.rag.prompts import build_spotlighted_messages
 from reposcope.rag.validator import ANSWER_SCHEMA, VALIDATOR_VERSION, validate_answer
-from reposcope.retrieval.gemini_embeddings import INDEX_VERSION
+from reposcope.retrieval.embeddings import (
+    EmbeddingConfigurationError,
+    EmbeddingQuotaError,
+    EmbeddingTransportError,
+    get_index_version,
+)
 from reposcope.retrieval.vector import EmbeddingIndexMismatchError
 
 QA_POLICY_VERSION = "qa-general-bounded-v1"
@@ -27,7 +32,7 @@ _FORMAT_RULES = """
 OUTPUT FORMAT: Return only the JSON object required by the response schema.
 Put citation IDs such as E1 only in citations[].evidence_id. Do not put [E1]
 labels in claim text or gaps: the server renders citation labels afterward.
-Every claim must have an exact contiguous source quote of 8..500 characters.
+Every claim must have an exact contiguous source quote of 8..500 characters (never exceed 2000 characters; prefer 1-6 lines).
 Copy quotes exactly, including whitespace and punctuation, from source bodies.
 Do not cite metadata, graph paths or gap messages as if they were source code.
 Use no more than six concise claims. If the supplied evidence cannot establish
@@ -103,13 +108,47 @@ def prepare_question_context(session_factory, repo_id, question):
             .order_by(RepositorySnapshot.created_at.desc(), RepositorySnapshot.id.desc()).limit(1))
         if snapshot is None or snapshot.status != "ready":
             raise QuestionNotReadyError("Repository index is not ready")
-        if snapshot.index_version != INDEX_VERSION:
-            raise EmbeddingIndexMismatchError("Q&A requires a compatible Gemini index")
+        if snapshot.index_version != get_index_version():
+            raise EmbeddingIndexMismatchError("Q&A requires an index matching the active embedding provider")
         started = perf_counter()
-        expanded = search_chunks_hybrid_expanded(session, repo_id, question, limit=4,
-            intent="general", candidate_limit=20, seed_limit=4, max_depth=1,
-            max_neighbors_per_seed=2, max_expanded_symbols=8, max_expansions=500,
-            min_confidence=0.0)
+        has_embeddings = session.scalar(
+            select(Chunk.id)
+            .where(Chunk.repo_id == repo_id, Chunk.embedding.is_not(None))
+            .limit(1)
+        ) is not None
+        retrieval_gap = None
+        if has_embeddings:
+            try:
+                expanded = search_chunks_hybrid_expanded(session, repo_id, question, limit=4,
+                    intent="general", candidate_limit=20, seed_limit=4, max_depth=1,
+                    max_neighbors_per_seed=2, max_expanded_symbols=8, max_expansions=500,
+                    min_confidence=0.0)
+            except (EmbeddingQuotaError, EmbeddingTransportError, EmbeddingConfigurationError):
+                expanded = search_chunks_hybrid_expanded(session, repo_id, question, limit=4,
+                    intent="general", candidate_limit=20, seed_limit=4, max_depth=1,
+                    max_neighbors_per_seed=2, max_expanded_symbols=8, max_expansions=500,
+                    min_confidence=0.0, include_vector=False)
+                retrieval_gap = (
+                    "Semantic vector search was unavailable; retrieval used exact-symbol, "
+                    "lexical, and dependency-graph matching only."
+                )
+        else:
+            expanded = search_chunks_hybrid_expanded(session, repo_id, question, limit=4,
+                intent="general", candidate_limit=20, seed_limit=4, max_depth=1,
+                max_neighbors_per_seed=2, max_expanded_symbols=8, max_expansions=500,
+                min_confidence=0.0, include_vector=False)
+            retrieval_gap = (
+                "Vector embeddings have not been generated yet; retrieval used exact-symbol, "
+                "lexical, and dependency-graph matching only."
+            )
+        if retrieval_gap is not None:
+            expanded = replace(
+                expanded,
+                expansion=replace(
+                    expanded.expansion,
+                    gaps=tuple(dict.fromkeys((*expanded.expansion.gaps, retrieval_gap))),
+                ),
+            )
         retrieval_ms = _elapsed(started)
         started = perf_counter()
         try:
@@ -148,7 +187,7 @@ def _make_llm_client(cache):
     # Read LLM_ALLOW_FALLBACK from the deployment environment so Groq can
     # serve as the synthesis fallback when Gemini is unavailable.
     return LLMClient.from_env(cache=cache, max_attempts=1,
-                              total_timeout=30, request_timeout=20)
+                              total_timeout=35, request_timeout=15)
 
 
 def _request(question, pack):

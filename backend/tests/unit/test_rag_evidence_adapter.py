@@ -68,6 +68,16 @@ def test_indented_method_body_is_preserved():
     assert pipeline._source_parts(body,row)[0] == body
 
 
+def test_decorated_function_with_trailing_comment_aligns():
+    row = metadata(1)
+    row["start_line"] = 249
+    row["end_line"] = 251
+    body = "@route('/x')\ndef f1():\n    return 1\n    # trailing comment\n"
+    aligned = pipeline._source_parts(body, row)
+    assert aligned[2:4] == (248, 251)
+    assert aligned[0] == body
+
+
 def test_null_snapshot_becomes_gap_not_invented_identity(setup):
     result,rows,_ = setup
     rows[1]["snapshot_id"] = None

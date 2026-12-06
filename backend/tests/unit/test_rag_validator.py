@@ -145,3 +145,32 @@ def test_exact_quote_is_not_a_semantic_truth_guarantee(draft, pack):
 def test_schema_is_closed_and_requires_all_top_level_fields():
     assert ANSWER_SCHEMA["additionalProperties"] is False
     assert set(ANSWER_SCHEMA["required"]) == {"claims", "gaps", "insufficient_evidence"}
+
+
+def test_multiline_quote_tolerates_blank_line_and_indent_normalization(draft, pack):
+    draft["claims"][0]["citations"][0]["quote"] = '"""Get a thought."""\n        return \'hmmm...\''
+    result = validate_answer(draft, pack)
+    assert len(result.evidence) == 1
+
+
+def test_longer_verbatim_code_quote_over_500_chars_is_accepted():
+    long_body = "def big_router(path):\n" + "".join(
+        f"    if path == '/route_{i}': return {i}\n" for i in range(25)
+    )
+    assert len(long_body) > 600
+    candidate = EvidenceCandidate(
+        repository_id=33, snapshot_id=9, file_id=11,
+        file_path="sample/router.py", symbol_id=76, chunk_id=102,
+        start_line=1, end_line=26, text=long_body, name="big_router",
+        qualname="big_router", kind="function", signature="def big_router(path):",
+        origin="seed", order=0,
+    )
+    big_pack = build_evidence_pack([candidate], repository_id=33, snapshot_id=9)
+    excerpt = long_body[:700]
+    result = validate_answer(
+        {"claims": [{"text": "big_router handles multiple routes.", "citations": [
+            {"evidence_id": "E1", "quote": excerpt}]}],
+         "gaps": [], "insufficient_evidence": False},
+        big_pack,
+    )
+    assert result.answer.endswith("[E1]")

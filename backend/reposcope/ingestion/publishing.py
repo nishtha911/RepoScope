@@ -93,7 +93,7 @@ def _validate(prepared):
             if key in chunks or key not in drafts or chunk.model_dump() != drafts[key].model_dump():
                 raise ValueError("Prepared chunk does not match its parsed definition")
             chunks[key] = chunk
-    edges, skipped = set(), 0
+    edges, skipped = {}, 0
     for edge in prepared.analysis.edges:
         source, target = edge.source.symbol_key, edge.target.symbol_key
         if source is None or target is None:
@@ -104,12 +104,17 @@ def _validate(prepared):
         kind = edge.kind
         if not isinstance(kind, str) or not kind or len(kind) > 50:
             raise ValueError("Invalid edge kind")
-        edges.add((source, target, kind))
+        raw_conf = getattr(edge, "confidence", None)
+        conf = float(raw_conf) if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool) and isfinite(raw_conf) and 0.0 <= raw_conf <= 1.0 else None
+        edge_key = (source, target, kind)
+        prev = edges.get(edge_key)
+        if prev is None or (conf is not None and conf > prev):
+            edges[edge_key] = conf
     for key, (_, symbol) in symbols.items():
         if symbol.parent_key is not None:
             if symbol.parent_key not in symbols:
                 raise ValueError("Unknown parent symbol")
-            edges.add((symbol.parent_key, key, "CONTAINS"))
+            edges.setdefault((symbol.parent_key, key, "CONTAINS"), 1.0)
     return files, symbols, signatures, chunks, vectors, edges, skipped
 
 
@@ -149,12 +154,13 @@ def _verify_replay(session, repo_id, snapshot, files, symbols, signatures, chunk
     ids = list(key_by_id)
     stored_edges = session.scalars(select(Edge).where(
         Edge.source_symbol_id.in_(ids) | Edge.target_symbol_id.in_(ids))).all()
-    actual_edges = set()
+    actual_edges = {}
     for edge in stored_edges:
         if edge.source_symbol_id not in key_by_id or edge.target_symbol_id not in key_by_id:
             raise PublicationConflictError("Cross-repository edge prevents exact replay")
-        actual_edges.add((key_by_id[edge.source_symbol_id], key_by_id[edge.target_symbol_id], edge.kind))
-    if actual_edges != expected_edges or len(stored_edges) != len(expected_edges):
+        actual_edges[(key_by_id[edge.source_symbol_id], key_by_id[edge.target_symbol_id], edge.kind)] = edge.confidence
+    expected_edge_keys = set(expected_edges)
+    if set(actual_edges) != expected_edge_keys or len(stored_edges) != len(expected_edge_keys):
         raise PublicationConflictError("Stored graph differs from the prepared index")
 
 
@@ -283,9 +289,10 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
             session.add_all([Chunk(symbol_id=symbol_ids[key], repo_id=job.repository_id,
                 text=chunk.text, embedding=list(vectors[key]) if key in vectors else None)
                 for key, chunk in chunks.items()])
+            edge_items = edges.items() if isinstance(edges, dict) else ((edge, None) for edge in edges)
             session.add_all([Edge(source_symbol_id=symbol_ids[source],
-                target_symbol_id=symbol_ids[target], kind=kind, confidence=None)
-                for source, target, kind in sorted(edges)])
+                target_symbol_id=symbol_ids[target], kind=kind, confidence=confidence)
+                for (source, target, kind), confidence in sorted(edge_items)])
             session.flush()
             missing_lexical = session.scalar(select(func.count()).select_from(Chunk).where(
                 Chunk.repo_id == job.repository_id, Chunk.search_vector.is_(None)))

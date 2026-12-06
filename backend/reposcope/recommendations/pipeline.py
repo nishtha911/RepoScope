@@ -46,7 +46,7 @@ def publish_recommendations(session,dataset,*,detector_config=None,scorer_config
     from reposcope.models.edge import Edge as EdgeRow
     source_ids=set(owned)
     actual_edges=session.scalars(select(EdgeRow).where(EdgeRow.source_symbol_id.in_(source_ids),
-        EdgeRow.target_symbol_id.in_(source_ids))).all() if source_ids else []
+        EdgeRow.target_symbol_id.in_(source_ids),EdgeRow.kind!='CONTAINS')).all() if source_ids else []
     expected={(e.source_symbol_id,e.target_symbol_id,e.kind,e.confidence) for e in actual_edges}
     claimed={(e.source_symbol_id,e.target_symbol_id,e.kind,e.confidence) for e in dataset.edges}
     if claimed!=expected:raise ValueError('Dataset must contain all stored internal snapshot edges')
