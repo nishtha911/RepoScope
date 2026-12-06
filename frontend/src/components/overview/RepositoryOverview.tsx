@@ -11,7 +11,6 @@ const INGESTION_STEPS = [
   { key: 'scanning', label: 'Scan' },
   { key: 'parsing', label: 'Parse' },
   { key: 'resolving', label: 'Resolve' },
-  { key: 'embedding', label: 'Embed' },
   { key: 'publishing', label: 'Publish' },
 ] as const;
 
@@ -24,8 +23,10 @@ interface Props {
   onOpenAsk?: () => void;
   onReindex?: () => void;
   onStopIndexing?: () => void;
+  onResumeEmbeddings?: () => void;
   isReindexing?: boolean;
   isStopping?: boolean;
+  isResumingEmbeddings?: boolean;
   reindexNotice?: string | null;
   reindexError?: string | null;
 }
@@ -43,14 +44,23 @@ export default function RepositoryOverview({
   onOpenAsk,
   onReindex,
   onStopIndexing,
+  onResumeEmbeddings,
   isReindexing = false,
   isStopping = false,
+  isResumingEmbeddings = false,
   reindexNotice,
   reindexError,
 }: Props) {
   const ingestionStatus = repository.ingestion_status ?? repository.status;
   const isIngesting = ingestionStatus === 'queued' || ingestionStatus === 'running';
+  const isEmbeddingRunning =
+    repository.embedding_status === 'queued' || repository.embedding_status === 'running';
+  const hasMissingEmbeddings =
+    repository.status === 'ready' &&
+    repository.total_chunks > 0 &&
+    repository.embedded_chunks < repository.total_chunks;
   const progressPercent = Math.max(0, Math.min(100, repository.ingestion_progress_percent ?? 0));
+  const embedPercent = Math.max(0, Math.min(100, repository.embedding_progress_percent ?? 0));
   const currentStage = (repository.ingestion_stage ?? ingestionStatus ?? 'queued').toLowerCase();
   const activeStepIdx = INGESTION_STEPS.findIndex((s) => s.key === currentStage);
   const recommendationsQuery = useQuery({
@@ -166,6 +176,68 @@ export default function RepositoryOverview({
             })}
           </div>
         </section>
+      )}
+
+      {repository.status === 'ready' && isEmbeddingRunning && (
+        <section className="reposcope-progress-card" aria-label="Background embedding progress" aria-live="polite">
+          <div className="reposcope-progress-card__top">
+            <div className="reposcope-progress-card__title-wrap">
+              <LoaderCircle size={15} className="reposcope-spin" />
+              <strong>
+                Graph &amp; lexical search ready · Vector embeddings running in background (
+                {formatNumber(repository.embedded_chunks)} / {formatNumber(repository.total_chunks)})
+              </strong>
+              <span className="reposcope-progress-card__pct">{embedPercent}%</span>
+            </div>
+            {onStopIndexing && (
+              <button
+                type="button"
+                className="bauhaus-btn reposcope-stop-btn"
+                onClick={onStopIndexing}
+                disabled={isStopping}
+              >
+                <Square size={12} fill="currentColor" />
+                {isStopping ? 'STOPPING…' : 'STOP EMBEDDINGS'}
+              </button>
+            )}
+          </div>
+          <div
+            className="reposcope-progress-bar"
+            role="progressbar"
+            aria-valuenow={embedPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label={`Vector embedding progress ${embedPercent}%`}
+          >
+            <div
+              className="reposcope-progress-bar__fill"
+              style={{ width: `${Math.max(embedPercent, repository.embedding_status === 'running' ? 3 : 0)}%` }}
+            />
+          </div>
+        </section>
+      )}
+
+      {hasMissingEmbeddings && !isEmbeddingRunning && !isIngesting && (
+        <div className="reposcope-status-banner reposcope-status-banner--failed" role="alert">
+          <span>
+            {repository.embedding_status === 'failed'
+              ? `Vector embeddings failed${repository.embedding_error ? ` (${repository.embedding_error})` : ''}`
+              : 'Vector embeddings are incomplete'}{' '}
+            ({formatNumber(repository.embedded_chunks)} / {formatNumber(repository.total_chunks)} embedded) —
+            Dependency graph, symbol table, lexical search, and PR impact work normally.
+          </span>
+          {onResumeEmbeddings && (
+            <button
+              type="button"
+              className="bauhaus-btn"
+              onClick={onResumeEmbeddings}
+              disabled={isResumingEmbeddings}
+            >
+              <RefreshCw size={14} className={isResumingEmbeddings ? 'reposcope-spin' : ''} />
+              {isResumingEmbeddings ? 'QUEUING…' : 'RESUME EMBEDDINGS'}
+            </button>
+          )}
+        </div>
       )}
 
       {repository.ingestion_status === 'failed' && !isIngesting && (

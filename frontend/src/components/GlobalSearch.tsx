@@ -20,6 +20,7 @@ interface Props {
   onQueryChange: (query: string) => void;
   apiBase?: string;
   offlinePreview?: boolean;
+  hasEmbeddings?: boolean;
   onSelectSymbol?: (symbolId: number) => void;
   onLatencyChange?: (latencyMs: number) => void;
 }
@@ -38,12 +39,13 @@ export default function GlobalSearch({
   onQueryChange,
   apiBase,
   offlinePreview = false,
+  hasEmbeddings = true,
   onSelectSymbol,
   onLatencyChange,
 }: Props) {
   const inputId = useId();
   const [activeTab, setActiveTab] = useState<SearchCategory>('all');
-  const [mode, setMode] = useState<SearchMode>('hybrid');
+  const [mode, setMode] = useState<SearchMode>(hasEmbeddings ? 'hybrid' : 'lexical');
 
   const trimmedQuery = query.trim();
   const debouncedQuery = useDebouncedValue(trimmedQuery, 300);
@@ -265,13 +267,24 @@ export default function GlobalSearch({
             {error instanceof SearchApiError ? ` [${error.code}]` : ''}
           </p>
 
-          <button
-            type="button"
-            className="bauhaus-btn-invert"
-            onClick={() => void searchQuery.refetch()}
-          >
-            Retry Search
-          </button>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="bauhaus-btn-invert"
+              onClick={() => void searchQuery.refetch()}
+            >
+              Retry Search
+            </button>
+            {mode !== 'lexical' && (
+              <button
+                type="button"
+                className="bauhaus-btn"
+                onClick={() => setMode('lexical')}
+              >
+                Use Lexical Search Instead
+              </button>
+            )}
+          </div>
         </div>
       )}
 

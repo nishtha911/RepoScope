@@ -168,6 +168,9 @@ def test_database_backed_response_contracts(method, path, payload, model, isolat
             1,
             1,
             SimpleNamespace(id=12, status='succeeded', progress_percent=100, progress_stage='ready', error_message=None),
+            None,  # latest_embed_job
+            1,     # total_chunks
+            1,     # embedded_chunks
         ]
     else:
         row = (SimpleNamespace(kind='CALLS', confidence=0.9), symbol) if path.endswith('/neighbors') else (symbol, 'backend/resolver.py')

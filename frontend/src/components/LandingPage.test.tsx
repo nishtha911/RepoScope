@@ -37,6 +37,11 @@ describe('LandingPage', () => {
             ingestion_progress_percent: 100,
             ingestion_stage: 'ready',
             ingestion_error: null,
+            total_chunks: 100,
+            embedded_chunks: 100,
+            embedding_status: 'succeeded',
+            embedding_progress_percent: 100,
+            embedding_error: null,
           },
         ]),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -74,6 +79,11 @@ describe('LandingPage', () => {
               ingestion_progress_percent: 100,
               ingestion_stage: 'ready',
               ingestion_error: null,
+              total_chunks: 100,
+              embedded_chunks: 100,
+              embedding_status: 'succeeded',
+              embedding_progress_percent: 100,
+              embedding_error: null,
             },
           ]),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -154,6 +164,11 @@ describe('LandingPage', () => {
       ingestion_progress_percent: 38,
       ingestion_stage: 'parsing',
       ingestion_error: null,
+      total_chunks: 0,
+      embedded_chunks: 0,
+      embedding_status: null,
+      embedding_progress_percent: 0,
+      embedding_error: null,
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(
@@ -188,5 +203,62 @@ describe('LandingPage', () => {
       ),
     );
     expect(await screen.findByText(/Stopped by user/i)).toBeInTheDocument();
+  });
+
+  it('shows background embedding progress and non-blocking failure notice when graph is ready', async () => {
+    const baseRepo = {
+      id: 42,
+      url: 'https://github.com/django/django',
+      name: 'django/django',
+      status: 'ready',
+      head_sha: 'abc1234',
+      snapshot_id: 9,
+      file_count: 1500,
+      symbol_count: 12000,
+      indexed_at: '2026-12-06T00:00:00Z',
+      ingestion_job_id: 47,
+      ingestion_status: 'succeeded',
+      ingestion_progress_percent: 100,
+      ingestion_stage: 'ready',
+      ingestion_error: null,
+      total_chunks: 1000,
+      embedded_chunks: 250,
+      embedding_status: 'running',
+      embedding_progress_percent: 25,
+      embedding_error: null,
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([baseRepo]), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ repo_id: 42, status: 'ready', message: 'Stopped embedding job 55' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify([
+            {
+              ...baseRepo,
+              embedding_status: 'failed',
+              embedding_error: 'Gemini quota exceeded',
+            },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderWithQuery();
+
+    expect(await screen.findByText(/embedding · 250 \/ 1000 \(25%\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '25');
+
+    fireEvent.click(screen.getByRole('button', { name: /^STOP$/i }));
+
+    expect(await screen.findByText(/Embeddings paused\/failed \(250\/1000\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/graph & lexical search work normally/i)).toBeInTheDocument();
   });
 });

@@ -68,6 +68,11 @@ class RepositoryListItem(APIModel):
     ingestion_progress_percent: int = Field(default=0, ge=0, le=100)
     ingestion_stage: str | None = None
     ingestion_error: str | None = None
+    total_chunks: int = Field(default=0, ge=0)
+    embedded_chunks: int = Field(default=0, ge=0)
+    embedding_status: Literal["queued", "running", "succeeded", "failed"] | None = None
+    embedding_progress_percent: int = Field(default=0, ge=0, le=100)
+    embedding_error: str | None = None
 
 
 class RepositoryResponse(Repository):
@@ -80,6 +85,11 @@ class RepositoryResponse(Repository):
     ingestion_progress_percent: int = Field(default=0, ge=0, le=100)
     ingestion_stage: str | None = None
     ingestion_error: str | None = None
+    total_chunks: int = Field(default=0, ge=0)
+    embedded_chunks: int = Field(default=0, ge=0)
+    embedding_status: Literal["queued", "running", "succeeded", "failed"] | None = None
+    embedding_progress_percent: int = Field(default=0, ge=0, le=100)
+    embedding_error: str | None = None
 
     @model_validator(mode="after")
     def validate_snapshot_context(self) -> Self:

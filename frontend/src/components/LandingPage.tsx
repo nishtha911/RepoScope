@@ -48,7 +48,13 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
     retry: false,
     refetchInterval: (query) => {
       const items = query.state.data ?? [];
-      return items.some((r) => r.ingestion_status === 'queued' || r.ingestion_status === 'running')
+      return items.some(
+        (r) =>
+          r.ingestion_status === 'queued' ||
+          r.ingestion_status === 'running' ||
+          r.embedding_status === 'queued' ||
+          r.embedding_status === 'running',
+      )
         ? 2500
         : false;
     },
@@ -203,8 +209,12 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
                 const isActivelyIngesting =
                   repo.ingestion_status === 'queued' ||
                   repo.ingestion_status === 'running';
+                const isEmbeddingRunning =
+                  !isActivelyIngesting &&
+                  (repo.embedding_status === 'queued' || repo.embedding_status === 'running');
                 const isBusy = reindexingId === repo.id || isActivelyIngesting;
                 const progress = Math.max(0, Math.min(100, repo.ingestion_progress_percent ?? 0));
+                const embedProgress = Math.max(0, Math.min(100, repo.embedding_progress_percent ?? 0));
                 return (
                   <li key={repo.id} className="reposcope-repo-row">
                     <div className="reposcope-repo-row__info">
@@ -238,15 +248,41 @@ export default function LandingPage({ onSelectRepository }: LandingPageProps) {
                           </span>
                         </div>
                       )}
+                      {isEmbeddingRunning && (
+                        <div className="reposcope-repo-row__progress">
+                          <div
+                            className="reposcope-progress-bar"
+                            role="progressbar"
+                            aria-valuenow={embedProgress}
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-label={`${repo.name} background embedding progress ${embedProgress}%`}
+                          >
+                            <div
+                              className="reposcope-progress-bar__fill"
+                              style={{ width: `${Math.max(embedProgress, repo.embedding_status === 'running' ? 4 : 0)}%` }}
+                            />
+                          </div>
+                          <span className="reposcope-repo-row__progress-label">
+                            embedding · {repo.embedded_chunks} / {repo.total_chunks} ({embedProgress}%)
+                          </span>
+                        </div>
+                      )}
                       {repo.ingestion_status === 'failed' && repo.ingestion_error && (
                         <p className="reposcope-repo-row__error">
                           Last run failed: {repo.ingestion_error}
                         </p>
                       )}
+                      {!isActivelyIngesting && repo.embedding_status === 'failed' && (
+                        <p className="reposcope-repo-row__error">
+                          Embeddings paused/failed ({repo.embedded_chunks}/{repo.total_chunks}):{' '}
+                          {repo.embedding_error ?? 'quota reached'} — graph &amp; lexical search work normally.
+                        </p>
+                      )}
                     </div>
 
                     <div className="reposcope-repo-row__actions">
-                      {isActivelyIngesting ? (
+                      {isActivelyIngesting || isEmbeddingRunning ? (
                         <button
                           type="button"
                           className="bauhaus-btn reposcope-stop-btn"

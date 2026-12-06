@@ -7,12 +7,13 @@ The transaction publishes all records and marks the job successful together.
 from dataclasses import dataclass
 from math import isfinite
 import re
+from uuid import uuid4
 
 from sqlalchemy import delete, func, select, text
 
 from reposcope.contracts.parsing import ParsedFile
 from reposcope.ingestion.index_preparation import PreparedPythonIndex
-from reposcope.jobs.queue import ClaimedJob, LeaseLostError, mark_job_succeeded
+from reposcope.jobs.queue import ClaimedJob, LeaseLostError, enqueue_job, mark_job_succeeded
 from reposcope.models import (
     Chunk,
     Edge,
@@ -66,22 +67,32 @@ def _validate(prepared):
             signatures[signature] = symbol.local_key
         for draft in build_symbol_chunks(parsed):
             drafts[draft.symbol_key] = draft
-    if len(prepared.chunks) != len(drafts) or len(prepared.embeddings) != len(drafts):
+    if len(prepared.chunks) != len(drafts):
+        raise ValueError("Chunk, symbol, or embedding count mismatch")
+    has_embeddings = len(prepared.embeddings) > 0
+    if has_embeddings and len(prepared.embeddings) != len(drafts):
         raise ValueError("Chunk, symbol, or embedding count mismatch")
     chunks, vectors = {}, {}
-    for chunk, embedding in zip(prepared.chunks, prepared.embeddings):
-        key = chunk.symbol_key
-        if key in chunks or key not in drafts or chunk.model_dump() != drafts[key].model_dump():
-            raise ValueError("Prepared chunk does not match its parsed definition")
-        try:
-            values = tuple(float(value) for value in embedding)
-            if len(values) != 384 or not all(isfinite(value) for value in values):
-                raise ValueError("Invalid vector")
-            if sum(value * value for value in values) <= 0:
-                raise ValueError("Zero vector")
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise ValueError("Invalid embedding") from exc
-        chunks[key], vectors[key] = chunk, values
+    if has_embeddings:
+        for chunk, embedding in zip(prepared.chunks, prepared.embeddings):
+            key = chunk.symbol_key
+            if key in chunks or key not in drafts or chunk.model_dump() != drafts[key].model_dump():
+                raise ValueError("Prepared chunk does not match its parsed definition")
+            try:
+                values = tuple(float(value) for value in embedding)
+                if len(values) != 384 or not all(isfinite(value) for value in values):
+                    raise ValueError("Invalid vector")
+                if sum(value * value for value in values) <= 0:
+                    raise ValueError("Zero vector")
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("Invalid embedding") from exc
+            chunks[key], vectors[key] = chunk, values
+    else:
+        for chunk in prepared.chunks:
+            key = chunk.symbol_key
+            if key in chunks or key not in drafts or chunk.model_dump() != drafts[key].model_dump():
+                raise ValueError("Prepared chunk does not match its parsed definition")
+            chunks[key] = chunk
     edges, skipped = set(), 0
     for edge in prepared.analysis.edges:
         source, target = edge.source.symbol_key, edge.target.symbol_key
@@ -121,12 +132,15 @@ def _verify_replay(session, repo_id, snapshot, files, symbols, signatures, chunk
     seen = set()
     for chunk in stored_chunks:
         key = key_by_id.get(chunk.symbol_id)
-        if key is None or key in seen or chunk.text != chunks[key].text or chunk.embedding is None:
+        if key is None or key in seen or chunk.text != chunks[key].text:
             raise PublicationConflictError("Stored chunks differ from the prepared index")
-        vector = tuple(float(value) for value in chunk.embedding)
-        if len(vector) != 384 or any(not isfinite(x) or abs(x-y) > 1e-6
-                                     for x, y in zip(vector, vectors[key])):
-            raise PublicationConflictError("Stored embeddings differ from the prepared index")
+        if key in vectors:
+            if chunk.embedding is None:
+                raise PublicationConflictError("Stored chunks differ from the prepared index")
+            vector = tuple(float(value) for value in chunk.embedding)
+            if len(vector) != 384 or any(not isfinite(x) or abs(x-y) > 1e-6
+                                         for x, y in zip(vector, vectors[key])):
+                raise PublicationConflictError("Stored embeddings differ from the prepared index")
         if chunk.search_vector is None:
             raise PublicationConflictError("Stored lexical index is missing")
         seen.add(key)
@@ -158,6 +172,15 @@ def _clear_existing_repository_index(session, repo_id: int) -> None:
     session.execute(delete(File).where(File.repository_id == repo_id))
     session.execute(delete(RecommendationRun).where(RecommendationRun.repo_id == repo_id))
     session.execute(delete(RepositorySnapshot).where(RepositorySnapshot.repository_id == repo_id))
+    session.execute(text("""
+        UPDATE ingestion_jobs
+        SET status = 'failed', lease_token = NULL, leased_until = NULL,
+            progress_stage = 'superseded', error_message = 'Superseded by re-index',
+            finished_at = clock_timestamp(), updated_at = clock_timestamp()
+        WHERE repository_id = :repo_id
+          AND idempotency_key LIKE 'embed:%'
+          AND status IN ('queued', 'running')
+    """), {"repo_id": repo_id})
     session.flush()
 
 
@@ -258,7 +281,8 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
             for (key, _), sym_rec in zip(symbol_items, symbol_records):
                 symbol_ids[key] = sym_rec.id
             session.add_all([Chunk(symbol_id=symbol_ids[key], repo_id=job.repository_id,
-                text=chunk.text, embedding=list(vectors[key])) for key, chunk in chunks.items()])
+                text=chunk.text, embedding=list(vectors[key]) if key in vectors else None)
+                for key, chunk in chunks.items()])
             session.add_all([Edge(source_symbol_id=symbol_ids[source],
                 target_symbol_id=symbol_ids[target], kind=kind, confidence=None)
                 for source, target, kind in sorted(edges)])
@@ -275,6 +299,8 @@ def publish_prepared_index(job: ClaimedJob, prepared: PreparedPythonIndex, *,
         snapshot_id = snapshot.id
         # Last write checks the database clock. Failure rolls back ALL index writes.
         mark_job_succeeded(session, job)
+        if not vectors and not job.idempotency_key.startswith("embed:"):
+            enqueue_job(session, job.repository_id, f"embed:{snapshot_id}:{uuid4().hex}", max_attempts=3)
     return PublishedIndex(snapshot_id=snapshot_id, file_count=len(files),
         symbol_count=len(symbols), chunk_count=len(chunks), edge_count=len(edges),
         skipped_non_symbol_edges=skipped, reused=reused)

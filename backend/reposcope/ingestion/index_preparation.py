@@ -99,6 +99,7 @@ def prepare_python_index(
     max_chunks: int = 60000,
     embedding_batch_size: int = 100,
     include_tests: bool | None = None,
+    include_embeddings: bool = True,
     on_progress: Callable[[int, str], None] | None = None,
 ) -> PreparedPythonIndex:
     """Build a bounded index in memory; injectable services make tests offline.
@@ -148,11 +149,12 @@ def prepare_python_index(
     first_parse_error = False
     use_default_resolver = resolver is None
     total_files = len(python_files)
+    parse_ceiling = 25 if include_embeddings else 40
     report(20, "parsing")
     for idx, item in enumerate(python_files, start=1):
         check()
         if idx == 1 or idx == total_files or idx % 25 == 0:
-            report(20 + int((idx / total_files) * 25), "parsing")
+            report(20 + int((idx / total_files) * parse_ceiling), "parsing")
         raw = _read_scanned_file(root, item)
         safe = redact_secrets(raw)
         if sha256(safe).hexdigest() != item.content_hash:
@@ -192,7 +194,7 @@ def prepare_python_index(
         raise IndexPreparationError("No indexable Python definitions were found")
 
     check()
-    report(50, "resolving")
+    report(50 if include_embeddings else 65, "resolving")
     if resolver is None:
         from reposcope.parsing.repo_index import RepoIndexError
         from reposcope.parsing.resolver_pipeline import analyze_python_files
@@ -221,20 +223,22 @@ def prepare_python_index(
     else:
         analysis = resolver(parsed_files, source_roots=source_roots)
     check()
-    if embedder is None:
-        from reposcope.retrieval.embeddings import embed_texts
-        embedder = embed_texts
-    embeddings = []
-    total_chunks = len(chunks)
-    report(55, "embedding")
-    for start in range(0, total_chunks, embedding_batch_size):
-        check()
-        batch = chunks[start:start + embedding_batch_size]
-        values = embedder([chunk.text for chunk in batch])
-        embeddings.extend(_validate_embeddings(values, len(batch)))
-        done_chunks = min(total_chunks, start + len(batch))
-        report(55 + int((done_chunks / max(1, total_chunks)) * 35), "embedding")
     check()
+    embeddings = []
+    if include_embeddings:
+        if embedder is None:
+            from reposcope.retrieval.embeddings import embed_texts
+            embedder = embed_texts
+        total_chunks = len(chunks)
+        report(55, "embedding")
+        for start in range(0, total_chunks, embedding_batch_size):
+            check()
+            batch = chunks[start:start + embedding_batch_size]
+            values = embedder([chunk.text for chunk in batch])
+            embeddings.extend(_validate_embeddings(values, len(batch)))
+            done_chunks = min(total_chunks, start + len(batch))
+            report(55 + int((done_chunks / max(1, total_chunks)) * 35), "embedding")
+        check()
     report(92, "publishing")
     return PreparedPythonIndex(
         parsed_files=tuple(parsed_files), chunks=tuple(chunks),

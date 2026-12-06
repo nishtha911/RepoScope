@@ -28,6 +28,7 @@ from reposcope.graph.repo_graph_query import (
 from reposcope.ingestion.index_preparation import INDEX_VERSION
 from reposcope.jobs.queue import cancel_active_jobs, enqueue_job
 from reposcope.models import (
+    Chunk,
     Edge,
     File,
     IngestionJob,
@@ -143,6 +144,47 @@ def _job_progress_fields(snapshot, latest_job) -> dict[str, object]:
     }
 
 
+def _embedding_progress_fields(
+    total_chunks: int,
+    embedded_chunks: int,
+    embed_job,
+) -> dict[str, object]:
+    total = int(total_chunks or 0)
+    embedded = min(total, int(embedded_chunks or 0))
+    if total == 0:
+        return {
+            "total_chunks": 0,
+            "embedded_chunks": 0,
+            "embedding_status": None,
+            "embedding_progress_percent": 0,
+            "embedding_error": None,
+        }
+    pct = 100 if embedded >= total else int((embedded / total) * 100)
+    if embed_job is not None:
+        raw_pct = getattr(embed_job, "progress_percent", 0) or 0
+        if embedded >= total:
+            emb_status = "succeeded"
+            pct = 100
+        else:
+            emb_status = embed_job.status
+            if embed_job.status == "running":
+                pct = max(pct, min(99, raw_pct))
+        return {
+            "total_chunks": total,
+            "embedded_chunks": embedded,
+            "embedding_status": emb_status,
+            "embedding_progress_percent": pct,
+            "embedding_error": embed_job.error_message,
+        }
+    return {
+        "total_chunks": total,
+        "embedded_chunks": embedded,
+        "embedding_status": "succeeded" if embedded >= total else None,
+        "embedding_progress_percent": pct,
+        "embedding_error": None,
+    }
+
+
 def _enqueue_registration_or_retry(
     session,
     repo_id: int,
@@ -152,7 +194,9 @@ def _enqueue_registration_or_retry(
 ) -> tuple[int, str, bool]:
     active = session.execute(text("""
         SELECT id, status FROM ingestion_jobs
-        WHERE repository_id=:repo AND status IN ('queued', 'running')
+        WHERE repository_id=:repo
+          AND idempotency_key NOT LIKE 'embed:%'
+          AND status IN ('queued', 'running')
         ORDER BY id LIMIT 1
     """), {"repo": repo_id}).mappings().one_or_none()
     if active is not None:
@@ -200,12 +244,16 @@ def list_repositories() -> list[RepositoryListItem]:
                 snapshots_by_repo[snap.repository_id] = snap
 
         jobs_by_repo: dict[int, IngestionJob] = {}
+        embed_jobs_by_repo: dict[int, IngestionJob] = {}
         for job in session.scalars(
             select(IngestionJob)
             .where(IngestionJob.repository_id.in_(ids))
             .order_by(IngestionJob.id.desc())
         ).all():
-            if job.repository_id not in jobs_by_repo:
+            if job.idempotency_key.startswith("embed:"):
+                if job.repository_id not in embed_jobs_by_repo:
+                    embed_jobs_by_repo[job.repository_id] = job
+            elif job.repository_id not in jobs_by_repo:
                 jobs_by_repo[job.repository_id] = job
 
         file_counts = {
@@ -223,6 +271,14 @@ def list_repositories() -> list[RepositoryListItem]:
                 .join(Symbol, Symbol.file_id == File.id)
                 .where(File.repository_id.in_(ids))
                 .group_by(File.repository_id)
+            ).all()
+        }
+        chunk_totals: dict[int, tuple[int, int]] = {
+            repo_id: (int(total or 0), int(embedded or 0))
+            for repo_id, total, embedded in session.execute(
+                select(Chunk.repo_id, func.count(Chunk.id), func.count(Chunk.embedding))
+                .where(Chunk.repo_id.in_(ids))
+                .group_by(Chunk.repo_id)
             ).all()
         }
 
@@ -245,7 +301,10 @@ def list_repositories() -> list[RepositoryListItem]:
             )
             snap = snapshots_by_repo.get(best.id)
             job = jobs_by_repo.get(best.id)
+            embed_job = embed_jobs_by_repo.get(best.id)
+            total_c, embedded_c = chunk_totals.get(best.id, (0, 0))
             progress = _job_progress_fields(snap, job)
+            emb_progress = _embedding_progress_fields(total_c, embedded_c, embed_job)
             items.append(
                 RepositoryListItem(
                     id=best.id,
@@ -258,6 +317,7 @@ def list_repositories() -> list[RepositoryListItem]:
                     symbol_count=symbol_counts.get(best.id, 0) if snap else 0,
                     indexed_at=snap.indexed_at if snap else None,
                     **progress,
+                    **emb_progress,
                 )
             )
         items.sort(
@@ -367,6 +427,56 @@ def cancel_repo_indexing(repo_id: PathID) -> RegisterRepoResponse:
         )
 
 
+@router.post("/repos/{repo_id}/embeddings/resume", status_code=status.HTTP_202_ACCEPTED, response_model=RegisterRepoResponse)
+def resume_repo_embeddings(repo_id: PathID) -> RegisterRepoResponse:
+    with SessionLocal.begin() as session:
+        record = session.get(RepositoryRecord, repo_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Repository was not found")
+        snapshot = session.scalar(
+            select(RepositorySnapshot)
+            .where(RepositorySnapshot.repository_id == repo_id, RepositorySnapshot.status == "ready")
+            .order_by(RepositorySnapshot.created_at.desc(), RepositorySnapshot.id.desc())
+            .limit(1)
+        )
+        if snapshot is None:
+            raise HTTPException(
+                status_code=409,
+                detail="Repository must finish initial indexing before resuming embeddings",
+            )
+        active = session.execute(text("""
+            SELECT id, status FROM ingestion_jobs
+            WHERE repository_id = :repo
+              AND idempotency_key LIKE 'embed:%'
+              AND status IN ('queued', 'running')
+            ORDER BY id LIMIT 1
+        """), {"repo": repo_id}).mappings().one_or_none()
+        if active is not None:
+            return RegisterRepoResponse(
+                repo_id=record.id,
+                status="pending",
+                message=f"Embedding job {active['id']} is already {active['status']}",
+            )
+        missing_count = session.scalar(
+            select(func.count(Chunk.id)).where(
+                Chunk.repo_id == repo_id,
+                Chunk.embedding.is_(None),
+            )
+        ) or 0
+        if missing_count == 0:
+            return RegisterRepoResponse(
+                repo_id=record.id,
+                status="pending",
+                message="All repository chunks are already embedded",
+            )
+        job_id = enqueue_job(session, repo_id, f"embed:{snapshot.id}:{uuid4().hex}", max_attempts=3)
+        return RegisterRepoResponse(
+            repo_id=record.id,
+            status="pending",
+            message=f"Queued background embeddings (job {job_id}) for {missing_count} remaining chunks",
+        )
+
+
 @router.get("/repos/{repo_id}", response_model=RepositoryResponse)
 def get_repo(repo_id: PathID) -> RepositoryResponse:
     with SessionLocal() as session:
@@ -385,10 +495,26 @@ def get_repo(repo_id: PathID) -> RepositoryResponse:
         )
         latest_job = session.scalar(
             select(IngestionJob)
-            .where(IngestionJob.repository_id == repo_id)
+            .where(
+                IngestionJob.repository_id == repo_id,
+                ~IngestionJob.idempotency_key.startswith("embed:"),
+            )
             .order_by(IngestionJob.id.desc())
         )
+        latest_embed_job = session.scalar(
+            select(IngestionJob)
+            .where(
+                IngestionJob.repository_id == repo_id,
+                IngestionJob.idempotency_key.startswith("embed:"),
+            )
+            .order_by(IngestionJob.id.desc())
+        )
+        total_chunks = session.scalar(select(func.count(Chunk.id)).where(Chunk.repo_id == repo_id)) or 0
+        embedded_chunks = session.scalar(
+            select(func.count(Chunk.id)).where(Chunk.repo_id == repo_id, Chunk.embedding.is_not(None))
+        ) or 0
         progress = _job_progress_fields(snapshot, latest_job)
+        emb_progress = _embedding_progress_fields(total_chunks, embedded_chunks, latest_embed_job)
         return RepositoryResponse(
             id=record.id, url=record.remote_url, name=record.full_name,
             default_branch="main", status=snapshot.status if snapshot else "pending",
@@ -397,6 +523,7 @@ def get_repo(repo_id: PathID) -> RepositoryResponse:
             symbol_count=(symbol_count or 0) if snapshot else None,
             file_count=(file_count or 0) if snapshot else None,
             **progress,
+            **emb_progress,
         )
 
 

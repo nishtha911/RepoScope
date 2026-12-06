@@ -242,7 +242,7 @@ def test_worker_reports_progress_and_aborts_on_cancellation(fixture):
     assert (5, "cloning") in reported
     assert (25, "parsing") in reported
     assert (60, "embedding") in reported
-    assert (92, "publishing") in reported
+    assert (90, "publishing") in reported
 
     # Now simulate user clicking Stop before preparation finishes
     def cancelled_progress(job, pct, stage):

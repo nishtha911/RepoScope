@@ -27,6 +27,7 @@ from reposcope.ingestion.clone import (
 )
 from reposcope.ingestion.index_preparation import prepare_python_index
 from reposcope.ingestion.publishing import PublishedIndex, publish_prepared_index
+from reposcope.jobs.embedding_backfill import run_embedding_backfill
 from reposcope.jobs.queue import (
     LeaseLostError, claim_next_job, mark_job_failed, renew_job_lease,
     update_job_progress,
@@ -61,6 +62,7 @@ class WorkerServices:
     read_commit: Callable
     progress: Callable | None = None
     is_active: Callable | None = None
+    embed_backfill: Callable | None = None
 
 
 @dataclass(frozen=True)
@@ -214,10 +216,26 @@ def build_services(session_factory) -> WorkerServices:
             """), {"id": job.id, "token": job.lease_token}).scalar_one_or_none()
             return row is not None
 
+    def prepare_phase_one(path, *, check_cancelled, on_progress=None):
+        return prepare_python_index(
+            path,
+            check_cancelled=check_cancelled,
+            on_progress=on_progress,
+            include_embeddings=False,
+        )
+
+    def embed_backfill(job, *, check_cancelled, on_progress=None):
+        return run_embedding_backfill(
+            job,
+            session_factory=session_factory,
+            checkpoint=check_cancelled,
+            on_progress=on_progress,
+        )
+
     return WorkerServices(claim=claim, renew=renew, fail=fail,
         repository_url=repository_url, clone=clone_repository,
-        prepare=prepare_python_index, publish=publish, read_commit=read_git_commit,
-        progress=progress, is_active=is_active)
+        prepare=prepare_phase_one, publish=publish, read_commit=read_git_commit,
+        progress=progress, is_active=is_active, embed_backfill=embed_backfill)
 
 
 def run_once(services: WorkerServices, workspace, *, repository_id=None,
@@ -287,33 +305,41 @@ def run_once(services: WorkerServices, workspace, *, repository_id=None,
     try:
         heartbeat.start()
         checkpoint()
-        report_progress(5, "cloning")
-        url = validate_repository_url(services.repository_url(job))
-        attempt = Path(tempfile.mkdtemp(prefix=f"job-{job.id}-", dir=root))
-        _reject_linked_components(attempt)
-        attempt_identity = _directory_identity(attempt)
-        destination = attempt / "repository"
-        cloned = Path(services.clone(url, destination, depth=1,
-            workspace_root=attempt, timeout_seconds=clone_timeout_seconds))
-        _reject_linked_components(cloned)
-        if cloned.resolve(strict=True) != destination:
-            raise ValueError("Clone returned an unexpected destination")
-        checkpoint()
-        commit_sha = services.read_commit(cloned)
-        if services.progress is not None:
-            prepared = services.prepare(cloned, check_cancelled=checkpoint, on_progress=report_progress)
+        if job.idempotency_key.startswith("embed:"):
+            if services.embed_backfill is None:
+                raise RuntimeError("Embedding backfill service is not configured")
+            report_progress(1, "embedding")
+            backfill = services.embed_backfill(job, check_cancelled=checkpoint, on_progress=report_progress)
+            heartbeat.stop()
+            outcome = WorkerOutcome(status="succeeded", job_id=job.id, published=backfill)
         else:
-            prepared = services.prepare(cloned, check_cancelled=checkpoint)
-        checkpoint()
-        if services.read_commit(cloned) != commit_sha:
-            raise CommitIdentityError("Clone HEAD changed during preparation")
-        heartbeat.stop()
-        checkpoint()
-        services.renew(job, lease_seconds)
-        checkpoint()
-        report_progress(92, "publishing")
-        published = services.publish(job, prepared, commit_sha)
-        outcome = WorkerOutcome(status="succeeded", job_id=job.id, published=published)
+            report_progress(5, "cloning")
+            url = validate_repository_url(services.repository_url(job))
+            attempt = Path(tempfile.mkdtemp(prefix=f"job-{job.id}-", dir=root))
+            _reject_linked_components(attempt)
+            attempt_identity = _directory_identity(attempt)
+            destination = attempt / "repository"
+            cloned = Path(services.clone(url, destination, depth=1,
+                workspace_root=attempt, timeout_seconds=clone_timeout_seconds))
+            _reject_linked_components(cloned)
+            if cloned.resolve(strict=True) != destination:
+                raise ValueError("Clone returned an unexpected destination")
+            checkpoint()
+            commit_sha = services.read_commit(cloned)
+            if services.progress is not None:
+                prepared = services.prepare(cloned, check_cancelled=checkpoint, on_progress=report_progress)
+            else:
+                prepared = services.prepare(cloned, check_cancelled=checkpoint)
+            checkpoint()
+            if services.read_commit(cloned) != commit_sha:
+                raise CommitIdentityError("Clone HEAD changed during preparation")
+            heartbeat.stop()
+            checkpoint()
+            services.renew(job, lease_seconds)
+            checkpoint()
+            report_progress(90, "publishing")
+            published = services.publish(job, prepared, commit_sha)
+            outcome = WorkerOutcome(status="succeeded", job_id=job.id, published=published)
     except LeaseLostError:
         outcome = WorkerOutcome(status="lease_lost", job_id=job.id, error_type="LeaseLostError")
     except Exception as exc:

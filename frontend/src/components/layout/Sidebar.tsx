@@ -27,8 +27,10 @@ interface SidebarProps {
   onChangeRepository: () => void;
   onReindex?: () => void;
   onStopIndexing?: () => void;
+  onResumeEmbeddings?: () => void;
   isReindexing?: boolean;
   isStopping?: boolean;
+  isResumingEmbeddings?: boolean;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -38,13 +40,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onChangeRepository,
   onReindex,
   onStopIndexing,
+  onResumeEmbeddings,
   isReindexing = false,
   isStopping = false,
+  isResumingEmbeddings = false,
 }) => {
   const ingestionStatus = repository.ingestion_status ?? repository.status;
-  const statusTone = repository.status === 'ready' ? 'ready' : ingestionStatus;
-  const progress = repository.ingestion_progress_percent;
   const isIngesting = ingestionStatus === 'queued' || ingestionStatus === 'running';
+  const isEmbeddingRunning =
+    repository.embedding_status === 'queued' || repository.embedding_status === 'running';
+  const hasMissingEmbeddings =
+    repository.status === 'ready' &&
+    repository.total_chunks > 0 &&
+    repository.embedded_chunks < repository.total_chunks;
+  const statusTone =
+    repository.status === 'ready' && !isEmbeddingRunning
+      ? 'ready'
+      : isEmbeddingRunning
+        ? 'running'
+        : ingestionStatus;
+  const progress = isEmbeddingRunning
+    ? repository.embedding_progress_percent
+    : repository.ingestion_progress_percent;
   const navItems = [
     {
       id: 'OVERVIEW' as NavTab,
@@ -151,17 +168,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="reposcope-sidebar__index-status">
               {isIngesting
                 ? `${repository.ingestion_stage ?? (ingestionStatus === 'queued' ? 'Queued' : 'Indexing')} ${progress}%`
-                : repository.status === 'ready'
-                ? 'Index up to date'
-                : `${repository.ingestion_stage ?? 'Index'} ${progress}%`}
+                : isEmbeddingRunning
+                  ? `Embeddings ${progress}%`
+                  : hasMissingEmbeddings
+                    ? `Ready · Embeddings ${repository.embedding_progress_percent}%`
+                    : repository.status === 'ready'
+                      ? 'Index up to date'
+                      : `${repository.ingestion_stage ?? 'Index'} ${progress}%`}
             </span>
           </div>
           <p className="reposcope-sidebar__index-synced">
             {repository.file_count ?? 0} files · {repository.symbol_count ?? 0} symbols
           </p>
+          {isEmbeddingRunning && (
+            <p className="reposcope-sidebar__index-synced">
+              {repository.embedded_chunks} / {repository.total_chunks} chunks embedded
+            </p>
+          )}
           {isIngesting && (
             <p className="reposcope-sidebar__index-synced">
-              Indexing is still running. This workspace updates automatically.
+              Indexing is running. Workspace updates automatically.
+            </p>
+          )}
+          {hasMissingEmbeddings && !isEmbeddingRunning && (
+            <p className="reposcope-sidebar__index-synced" role="alert">
+              {repository.embedding_error
+                ? `Embeddings failed: ${repository.embedding_error}`
+                : `${repository.embedded_chunks} / ${repository.total_chunks} chunks embedded`}
             </p>
           )}
           {repository.ingestion_status === 'failed' && repository.ingestion_error && (
@@ -183,7 +216,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
             </div>
           </div>
-          {isIngesting && onStopIndexing ? (
+          {(isIngesting || isEmbeddingRunning) && onStopIndexing ? (
             <button
               type="button"
               className="reposcope-sidebar__reindex-btn reposcope-sidebar__stop-btn"
@@ -191,7 +224,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
               disabled={isStopping}
             >
               <Square size={11} fill="currentColor" />
-              {isStopping ? 'Stopping…' : 'Stop indexing'}
+              {isStopping ? 'Stopping…' : isEmbeddingRunning ? 'Stop embeddings' : 'Stop indexing'}
+            </button>
+          ) : hasMissingEmbeddings && onResumeEmbeddings ? (
+            <button
+              type="button"
+              className="reposcope-sidebar__reindex-btn"
+              onClick={onResumeEmbeddings}
+              disabled={isResumingEmbeddings}
+            >
+              <RefreshCw size={12} className={isResumingEmbeddings ? 'reposcope-spin' : ''} />
+              {isResumingEmbeddings ? 'Queuing…' : 'Resume embeddings'}
             </button>
           ) : onReindex ? (
             <button
