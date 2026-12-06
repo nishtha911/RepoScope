@@ -10,9 +10,10 @@ from fastapi import APIRouter, HTTPException, Path, Query, status
 
 from reposcope.contracts.api import (
     AskRequest, AskResponse, AskTimings, FeedbackRequest, FeedbackResponse,
-    Neighbor, NeighborsResponse, PRImpactRequest, RecommendationItem,
+    GraphLevel, Neighbor, NeighborsResponse, PRImpactRequest, RecommendationItem,
     RecommendationsResponse, RegisterRepoRequest, RegisterRepoResponse,
-    RepositoryListItem, RepositoryResponse, SearchHit, SearchRequest, SearchResponse,
+    RepositoryGraphResponse, RepositoryListItem, RepositoryResponse,
+    SearchHit, SearchRequest, SearchResponse,
     SymbolDetailResponse, SymbolListItem, SymbolListResponse,
 )
 from reposcope.contracts.evidence import Evidence
@@ -20,6 +21,10 @@ from reposcope.contracts.pr_report import PRImpactReport
 from reposcope.contracts.vocabulary import Direction, EdgeKind, SymbolKind
 from typing import get_args
 from reposcope.db.session import SessionLocal
+from reposcope.graph.repo_graph_query import (
+    GraphRepositoryNotFoundError,
+    build_repository_graph,
+)
 from reposcope.ingestion.index_preparation import INDEX_VERSION
 from reposcope.jobs.queue import enqueue_job
 from reposcope.models import (
@@ -374,6 +379,34 @@ def get_repo(repo_id: PathID) -> RepositoryResponse:
             file_count=(file_count or 0) if snapshot else None,
             **progress,
         )
+
+
+@router.get("/repos/{repo_id}/graph", response_model=RepositoryGraphResponse)
+def get_repo_graph(
+    repo_id: PathID,
+    level: GraphLevel = "file",
+    file_id: Annotated[int | None, Query(gt=0)] = None,
+    symbol_id: Annotated[int | None, Query(gt=0)] = None,
+    types: Annotated[str, Query(max_length=200)] = "",
+    limit: Annotated[int, Query(ge=5, le=120)] = 40,
+) -> RepositoryGraphResponse:
+    allowed = tuple(get_args(EdgeKind))
+    selected = tuple(part.strip() for part in types.split(",") if part.strip()) if types else ()
+    if any(kind not in allowed for kind in selected):
+        raise HTTPException(status_code=422, detail="types must be comma-separated allowed edge kinds")
+    try:
+        with SessionLocal() as session:
+            return build_repository_graph(
+                session,
+                repo_id,
+                level=level,
+                file_id=file_id,
+                symbol_id=symbol_id,
+                edge_kinds=selected or None,
+                limit=limit,
+            )
+    except GraphRepositoryNotFoundError:
+        raise HTTPException(status_code=404, detail="Repository was not found") from None
 
 
 @router.get("/repos/{repo_id}/symbols", response_model=SymbolListResponse)

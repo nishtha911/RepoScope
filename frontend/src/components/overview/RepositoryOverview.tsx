@@ -1,15 +1,18 @@
 import { useQuery } from '@tanstack/react-query';
-import { ArrowUpRight, GitBranch, RefreshCw, Search, Sparkles } from 'lucide-react';
+import { ArrowUpRight, RefreshCw, Search, Sparkles } from 'lucide-react';
 import type { Repository } from '../../api/repositories';
 import { getRecommendations } from '../../api/recommendations';
+import type { GraphLevel } from '../../api/graph';
+import ArchitectureMap from './ArchitectureMap';
 import './RepositoryOverview.css';
 
 interface Props {
   repository: Repository;
   onAnalyzePR: () => void;
-  onOpenGraph: (symbolId?: number) => void;
+  onOpenGraph: (symbolId?: number, options?: { level?: GraphLevel; fileId?: number | null }) => void;
   onOpenRecommendations: () => void;
   onOpenSearch: () => void;
+  onOpenAsk?: () => void;
   onReindex?: () => void;
   isReindexing?: boolean;
   reindexNotice?: string | null;
@@ -26,6 +29,7 @@ export default function RepositoryOverview({
   onOpenGraph,
   onOpenRecommendations,
   onOpenSearch,
+  onOpenAsk,
   onReindex,
   isReindexing = false,
   reindexNotice,
@@ -146,32 +150,31 @@ export default function RepositoryOverview({
       </section>
 
       <section className="reposcope-overview-middle-row" aria-label="Live repository tools">
-        <div className="reposcope-arch-card reposcope-live-panel">
-          <div className="reposcope-arch-card__header">
-            <div>
-              <span className="reposcope-eyebrow">GRAPH WORKSPACE</span>
-              <h2 className="reposcope-arch-card__title">Explore the dependency graph</h2>
-              <p className="reposcope-arch-card__subtitle">
-                Search a symbol to inspect its real upstream and downstream relationships.
-              </p>
-            </div>
-            <GitBranch size={20} />
-          </div>
-          <div className="reposcope-live-panel__empty">
-            <p>Graph navigation starts from a live symbol result.</p>
-            <button type="button" className="bauhaus-btn-invert" onClick={onOpenSearch}>
-              FIND A SYMBOL <ArrowUpRight size={14} />
-            </button>
-          </div>
-        </div>
+        <ArchitectureMap
+          repoId={repository.id}
+          onOpenFullGraph={(opts) =>
+            onOpenGraph(opts?.symbolId ?? undefined, {
+              level: opts?.level,
+              fileId: opts?.fileId ?? null,
+            })
+          }
+          onInspectSymbol={(symId) => onOpenGraph(symId)}
+        />
         <div className="reposcope-assistant-panel reposcope-live-panel">
-          <span className="reposcope-eyebrow">ASK REPOSCOPE</span>
-          <h2 className="reposcope-assistant-panel__title">Ask grounded questions.</h2>
-          <p className="reposcope-assistant-panel__answer">
-            The Q&A workflow uses the indexed snapshot and returns evidence-backed answers.
-          </p>
-          <button type="button" className="bauhaus-btn-invert" onClick={() => onOpenGraph()}>
-            OPEN GRAPH <ArrowUpRight size={14} />
+          <div>
+            <span className="reposcope-eyebrow">ASK REPOSCOPE</span>
+            <h2 className="reposcope-assistant-panel__title">Architecture, explained.</h2>
+            <p className="reposcope-assistant-panel__answer">
+              Ask grounded questions against the indexed snapshot and jump straight from citations
+              into the dependency graph.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="bauhaus-btn"
+            onClick={() => (onOpenAsk ? onOpenAsk() : onOpenGraph())}
+          >
+            ASK ABOUT THIS CODEBASE <ArrowUpRight size={14} />
           </button>
         </div>
       </section>

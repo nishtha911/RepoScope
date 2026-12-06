@@ -7,10 +7,11 @@ import LandingPage from './components/LandingPage';
 import RepositoryOverview from './components/overview/RepositoryOverview';
 import PRImpactScreen from './components/pr-impact/PRImpactScreen';
 import GlobalSearch from './components/GlobalSearch';
-import SymbolDetail from './components/SymbolDetail';
+import DependencyGraphScreen from './components/DependencyGraphScreen';
 import CodebaseChat from './components/CodebaseChat';
 import RecommendationsBoard from './components/RecommendationsBoard';
 import { getRepository, reindexRepository } from './api/repositories';
+import type { GraphLevel } from './api/graph';
 import { ApiError } from './api/client';
 import './App.css';
 
@@ -38,6 +39,8 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchLatencyMs, setSearchLatencyMs] = useState<number | null>(null);
   const [inspectedSymbolId, setInspectedSymbolId] = useState<number | null>(null);
+  const [graphLevel, setGraphLevel] = useState<GraphLevel>('file');
+  const [graphFileId, setGraphFileId] = useState<number | null>(null);
   const [repositoryId, setRepositoryId] = useState<number | null>(() => readStoredRepositoryId());
   const [reindexNotice, setReindexNotice] = useState<string | null>(null);
   const [reindexError, setReindexError] = useState<string | null>(null);
@@ -134,6 +137,8 @@ export default function App() {
     setSearchQuery('');
     setSearchLatencyMs(null);
     setInspectedSymbolId(null);
+    setGraphLevel('file');
+    setGraphFileId(null);
     setReindexNotice(null);
     setReindexError(null);
     previousJobStatusRef.current = null;
@@ -192,7 +197,12 @@ export default function App() {
     <div className="reposcope-app">
       <Sidebar
         activeTab={activeTab}
-        onTabChange={setActiveTab}
+        onTabChange={(tab) => {
+          if (tab === 'GRAPH' && activeTab !== 'GRAPH') {
+            setInspectedSymbolId(null);
+          }
+          setActiveTab(tab);
+        }}
         repository={repository}
         onChangeRepository={changeRepository}
         onReindex={triggerReindex}
@@ -212,12 +222,15 @@ export default function App() {
             <RepositoryOverview
               repository={repository}
               onAnalyzePR={() => setActiveTab('PR_IMPACT')}
-              onOpenGraph={(symbolId) => {
-                if (symbolId) setInspectedSymbolId(symbolId);
+              onOpenGraph={(symbolId, options) => {
+                setInspectedSymbolId(symbolId ?? null);
+                setGraphLevel(options?.level ?? (symbolId ? 'function' : 'file'));
+                setGraphFileId(options?.fileId ?? null);
                 setActiveTab('GRAPH');
               }}
               onOpenRecommendations={() => setActiveTab('RECOMMENDATIONS')}
               onOpenSearch={() => setActiveTab('SEARCH')}
+              onOpenAsk={() => setActiveTab('RAG')}
               onReindex={triggerReindex}
               isReindexing={reindexMutation.isPending}
               reindexNotice={reindexNotice}
@@ -247,10 +260,13 @@ export default function App() {
             />
           )}
           {activeTab === 'GRAPH' && (
-            <SymbolDetail
-              symbolId={inspectedSymbolId ?? 0}
+            <DependencyGraphScreen
+              key={`${repository.id}-${graphLevel}-${graphFileId ?? 'all'}-${inspectedSymbolId ?? 'map'}`}
               repoId={repository.id}
               repoName={repoName}
+              initialLevel={graphLevel}
+              initialFileId={graphFileId}
+              inspectedSymbolId={inspectedSymbolId}
               onSelectSymbol={setInspectedSymbolId}
               onBackToOverview={() => setActiveTab('OVERVIEW')}
             />
