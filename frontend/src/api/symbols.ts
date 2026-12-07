@@ -32,6 +32,7 @@ export interface SymbolDetailResponse extends SymbolListItem {
   signature: string | null;
   docstring: string | null;
   cyclomatic_complexity: number | null;
+  source_code?: string | null;
 }
 
 export interface SymbolListResponse {
@@ -106,7 +107,11 @@ function isSymbolDetail(value: unknown): value is SymbolDetailResponse {
     (typeof s.cyclomatic_complexity === 'number' &&
       Number.isSafeInteger(s.cyclomatic_complexity) &&
       s.cyclomatic_complexity >= 1);
-  return validSignature && validDocstring && validComplexity;
+  const validSourceCode =
+    s.source_code === undefined ||
+    s.source_code === null ||
+    typeof s.source_code === 'string';
+  return validSignature && validDocstring && validComplexity && validSourceCode;
 }
 
 function isNeighbor(value: unknown): value is Neighbor {

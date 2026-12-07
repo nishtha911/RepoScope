@@ -276,6 +276,44 @@ def compute_pr_impact(
     impacted_ids = {hit.symbol_id for hit in blast.hits} if blast else set()
     blast_mass = sum(hit.weight for hit in blast.hits) if blast else 0.0
 
+    impacted_symbols = [
+        {
+            "symbol_id": hit.symbol_id,
+            "name": graph.nodes[hit.symbol_id].get("qualname") or hit.name,
+            "file_path": hit.file_path,
+            "kind": hit.kind,
+            "depth": hit.min_depth,
+            "weight": round(hit.weight, 4),
+            "seed_symbol_id": hit.seed_symbol_id,
+            "relationship_path": list(hit.relationship_path),
+        }
+        for hit in sorted(
+            blast.hits,
+            key=lambda h: (h.min_depth, -h.weight, h.file_path, h.name),
+        )
+    ] if blast else []
+
+    seen_impact_edges: set[tuple[int, int, str]] = set()
+    impact_edges: list[dict] = []
+    if blast:
+        for hit in blast.hits:
+            for idx in range(len(hit.symbol_path) - 1):
+                target_sym = hit.symbol_path[idx]
+                source_sym = hit.symbol_path[idx + 1]
+                kind = (
+                    hit.relationship_path[idx]
+                    if idx < len(hit.relationship_path)
+                    else "CALLS"
+                )
+                ekey = (source_sym, target_sym, kind)
+                if ekey not in seen_impact_edges:
+                    seen_impact_edges.add(ekey)
+                    impact_edges.append({
+                        "source_id": source_sym,
+                        "target_id": target_sym,
+                        "kind": kind,
+                    })
+
     # Collect impacted tests from TESTED_BY edges (or 1-hop incoming test callers on legacy graphs).
     tested_by_symbol: dict[int, list[tuple[int, float]]] = {}
     for sid in impacted_ids:
@@ -410,6 +448,8 @@ def compute_pr_impact(
             "impacted_tests": impacted_tests,
             "missing_tests": missing_tests,
             "impacted_endpoints": impacted_endpoints,
+            "impacted_symbols": impacted_symbols,
+            "impact_edges": impact_edges,
             "feedback": feedback,
         },
         facts=facts,

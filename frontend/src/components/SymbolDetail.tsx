@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   fetchSymbolDetail,
@@ -34,6 +34,37 @@ const kindLabels: Record<SymbolKind, string> = {
   variable: 'Variable',
 };
 
+const MAX_HOVER_PREVIEW_LINES = 28;
+
+function formatNumberedSnippet(
+  sourceCode: string,
+  startLine: number,
+  maxLines?: number,
+): { text: string; truncatedLines: number } {
+  const lines = sourceCode.replace(/\r\n/g, '\n').split('\n');
+  const visible =
+    typeof maxLines === 'number' && lines.length > maxLines
+      ? lines.slice(0, maxLines)
+      : lines;
+  const maxWidth = String(startLine + visible.length - 1).length;
+  const text = visible
+    .map((line, index) => {
+      const lineNo = String(startLine + index).padStart(maxWidth, ' ');
+      return `${lineNo} | ${line}`;
+    })
+    .join('\n');
+  return {
+    text,
+    truncatedLines: lines.length - visible.length,
+  };
+}
+
+interface PreviewTarget {
+  symbolId: number;
+  name: string;
+  key: string;
+}
+
 export default function SymbolDetail({
   symbolId,
   repoId = 1,
@@ -43,8 +74,69 @@ export default function SymbolDetail({
   onBackToOverview,
 }: Props) {
   const [filter, setFilter] = useState<DirectionFilter>('ALL');
+  const [previewTarget, setPreviewTarget] = useState<PreviewTarget | null>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
 
   const validSymbolId = Number.isSafeInteger(symbolId) && symbolId > 0;
+
+  function clearTimers() {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  useEffect(() => {
+    setPreviewTarget(null);
+    clearTimers();
+  }, [symbolId]);
+
+  useEffect(() => () => clearTimers(), []);
+
+  function scheduleOpenPreview(target: PreviewTarget, immediate = false) {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (immediate) {
+      setPreviewTarget(target);
+      return;
+    }
+    openTimerRef.current = window.setTimeout(() => {
+      setPreviewTarget(target);
+      openTimerRef.current = null;
+    }, 60);
+  }
+
+  function scheduleClosePreview() {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      setPreviewTarget(null);
+      closeTimerRef.current = null;
+    }, 140);
+  }
+
+  function keepPreviewOpen() {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
 
   // Query 1: Symbol detail metadata
   const detailQuery = useQuery({
@@ -102,6 +194,117 @@ export default function SymbolDetail({
   upstreamCallers = upstreamQuery.data?.neighbors ?? [];
   downstreamCallees = downstreamQuery.data?.neighbors ?? [];
 
+  // Lazy hover code snippet query for neighbor symbols (reuses symbol-detail cache)
+  const previewSymbolId = previewTarget?.symbolId ?? 0;
+  const shouldFetchPreview =
+    previewSymbolId > 0 && previewSymbolId !== detail?.id;
+  const hoverDetailQuery = useQuery({
+    queryKey: ['symbol-detail', previewSymbolId, apiBase ?? 'default'],
+    queryFn: ({ signal }) =>
+      fetchSymbolDetail({
+        symbolId: previewSymbolId,
+        signal,
+        apiBase,
+      }),
+    enabled: shouldFetchPreview,
+    retry: false,
+    staleTime: 30_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const activePreviewDetail =
+    previewTarget && previewTarget.symbolId === detail?.id
+      ? detail
+      : hoverDetailQuery.data;
+  const isPreviewLoading = shouldFetchPreview && hoverDetailQuery.isPending;
+  const isPreviewError = shouldFetchPreview && hoverDetailQuery.isError;
+
+  function renderCodePreviewPopover(target: PreviewTarget) {
+    if (previewTarget?.key !== target.key) {
+      return null;
+    }
+
+    const snippet =
+      activePreviewDetail?.source_code
+        ? formatNumberedSnippet(
+            activePreviewDetail.source_code,
+            activePreviewDetail.start_line,
+            MAX_HOVER_PREVIEW_LINES,
+          )
+        : null;
+
+    return (
+      <div
+        className="symbol-detail__hover-popover"
+        role="region"
+        aria-label={`Code preview for ${target.name}`}
+        onMouseEnter={keepPreviewOpen}
+        onMouseLeave={scheduleClosePreview}
+      >
+        <div className="symbol-detail__hover-header">
+          <div className="symbol-detail__hover-title">
+            <span className="symbol-detail__hover-name">{target.name}</span>
+            {activePreviewDetail && (
+              <span className="symbol-detail__hover-loc">
+                {activePreviewDetail.file_path}:L{activePreviewDetail.start_line}–L
+                {activePreviewDetail.end_line}
+              </span>
+            )}
+          </div>
+          {activePreviewDetail && (
+            <span className="symbol-detail__hover-kind">
+              {kindLabels[activePreviewDetail.kind] ?? activePreviewDetail.kind}
+            </span>
+          )}
+        </div>
+
+        <div className="symbol-detail__hover-body">
+          {isPreviewLoading && (
+            <div className="symbol-detail__hover-status">
+              Loading function definition...
+            </div>
+          )}
+
+          {isPreviewError && (
+            <div className="symbol-detail__hover-status symbol-detail__hover-status--error">
+              Unable to load code snippet for symbol #{target.symbolId}.
+            </div>
+          )}
+
+          {!isPreviewLoading && !isPreviewError && snippet && (
+            <>
+              <pre className="symbol-detail__hover-code">
+                <code>{snippet.text}</code>
+              </pre>
+              {snippet.truncatedLines > 0 && (
+                <div className="symbol-detail__hover-truncated">
+                  +{snippet.truncatedLines} more lines
+                  {onSelectSymbol && target.symbolId !== detail?.id
+                    ? ' · Click INSPECT SYMBOL to view full definition'
+                    : ''}
+                </div>
+              )}
+            </>
+          )}
+
+          {!isPreviewLoading && !isPreviewError && !snippet && (
+            <div className="symbol-detail__hover-fallback">
+              {activePreviewDetail?.signature ? (
+                <pre className="symbol-detail__hover-code">
+                  <code>{activePreviewDetail.signature}</code>
+                </pre>
+              ) : (
+                <span className="symbol-detail__hover-status">
+                  No indexed source snippet available for this symbol.
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const isLoading =
     (detailQuery.isPending || upstreamQuery.isPending || downstreamQuery.isPending);
 
@@ -123,6 +326,12 @@ export default function SymbolDetail({
       neighbor.confidence !== null
         ? `${Math.round(neighbor.confidence * 100)}%`
         : 'UNSPECIFIED';
+    const previewKey = `neighbor-${neighbor.symbol_id}-${neighbor.direction}`;
+    const triggerTarget: PreviewTarget = {
+      symbolId: neighbor.symbol_id,
+      name: neighbor.name,
+      key: previewKey,
+    };
 
     return (
       <li
@@ -130,7 +339,27 @@ export default function SymbolDetail({
         className="symbol-detail__caller-card"
       >
         <div className="symbol-detail__caller-top">
-          <span className="symbol-detail__caller-name">{neighbor.name}</span>
+          <div
+            className="symbol-detail__name-preview-anchor"
+            onMouseEnter={() => scheduleOpenPreview(triggerTarget)}
+            onMouseLeave={scheduleClosePreview}
+          >
+            <span
+              className="symbol-detail__caller-name symbol-detail__name-trigger"
+              tabIndex={0}
+              onFocus={() => scheduleOpenPreview(triggerTarget, true)}
+              onBlur={scheduleClosePreview}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setPreviewTarget(null);
+                }
+              }}
+              aria-label={`Preview source snippet for ${neighbor.name}`}
+            >
+              {neighbor.name}
+            </span>
+            {renderCodePreviewPopover(triggerTarget)}
+          </div>
 
           <div className="symbol-detail__caller-badges">
             <span className="symbol-detail__edge-badge">
@@ -285,9 +514,42 @@ export default function SymbolDetail({
 
                 {/* QUALNAME & FILE */}
                 <dl className="symbol-detail__meta-item">
-                  <dt>QUALIFIED NAME</dt>
+                  <dt>
+                    QUALIFIED NAME{' '}
+                    <span className="symbol-detail__hover-hint">
+                      HOVER FOR DEFINITION
+                    </span>
+                  </dt>
                   <dd style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
-                    {detail.qualname}
+                    {(() => {
+                      const mainTarget: PreviewTarget = {
+                        symbolId: detail.id,
+                        name: detail.qualname,
+                        key: `main-${detail.id}`,
+                      };
+                      return (
+                        <div
+                          className="symbol-detail__name-preview-anchor"
+                          onMouseEnter={() => scheduleOpenPreview(mainTarget, true)}
+                          onMouseLeave={scheduleClosePreview}
+                        >
+                          <span
+                            className="symbol-detail__name-trigger"
+                            tabIndex={0}
+                            onFocus={() => scheduleOpenPreview(mainTarget, true)}
+                            onBlur={scheduleClosePreview}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                setPreviewTarget(null);
+                              }
+                            }}
+                          >
+                            {detail.qualname}
+                          </span>
+                          {renderCodePreviewPopover(mainTarget)}
+                        </div>
+                      );
+                    })()}
                   </dd>
 
                   <dt style={{ marginTop: '14px' }}>FILE PATH</dt>
@@ -448,18 +710,26 @@ export default function SymbolDetail({
             </div>
           </div>
 
-          {/* BOTTOM SECTION: INDEXED SOURCE LOCATION */}
+          {/* BOTTOM SECTION: INDEXED SOURCE CODE */}
           <div className="bauhaus-border-t symbol-detail__source-panel">
             <div className="symbol-detail__panel-header">
-              <h3>INDEXED SOURCE LOCATION</h3>
+              <h3>INDEXED SOURCE DEFINITION</h3>
+              <code className="symbol-detail__source-location">
+                {detail.file_path}:L{detail.start_line}–L{detail.end_line}
+              </code>
             </div>
-            <p className="symbol-detail__source-note">
-              This workspace exposes verified symbol metadata and graph relationships from the
-              selected snapshot. Full source retrieval is not part of the current API contract.
-            </p>
-            <code className="symbol-detail__source-location">
-              {detail.file_path}:L{detail.start_line}–L{detail.end_line}
-            </code>
+            {detail.source_code ? (
+              <pre className="symbol-detail__source-code">
+                <code>
+                  {formatNumberedSnippet(detail.source_code, detail.start_line).text}
+                </code>
+              </pre>
+            ) : (
+              <p className="symbol-detail__source-note">
+                This workspace exposes verified symbol metadata and graph relationships from the
+                selected snapshot. Indexed source body was unavailable for this symbol.
+              </p>
+            )}
           </div>
         </>
       )}

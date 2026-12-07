@@ -21,6 +21,8 @@ class PRImpactReport(BaseModel):
     impacted_tests: list[dict[str, Any]] = Field(default_factory=list)
     missing_tests: list[dict[str, Any]] = Field(default_factory=list)
     impacted_endpoints: list[dict[str, Any]] = Field(default_factory=list)
+    impacted_symbols: list[dict[str, Any]] = Field(default_factory=list)
+    impact_edges: list[dict[str, Any]] = Field(default_factory=list)
     feedback: Literal["pending", "accepted", "dismissed"] = "pending"
 
 

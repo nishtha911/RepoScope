@@ -111,6 +111,7 @@ class SymbolDetailResponse(SymbolListItem):
     signature: str | None = None
     docstring: str | None = None
     cyclomatic_complexity: int | None = Field(default=None, ge=1)
+    source_code: str | None = None
 
 
 class SymbolListResponse(APIModel):

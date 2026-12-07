@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { AlertCircle, Check, LoaderCircle, RotateCw, X } from 'lucide-react';
 import { analyzePr, submitPrFeedback } from '../../api/prImpact';
 import type { PRImpactReport } from '../../types/prImpact';
+import BlastRadiusVisualizer from './BlastRadiusVisualizer';
 import './PRImpactScreen.css';
 
 interface Props {
@@ -174,6 +175,12 @@ export default function PRImpactScreen({ repoId, onExploreGraph }: Props) {
             <Metric label="Impacted symbols" value={report.impacted_symbols_count} />
             <Metric label="Affected endpoints" value={report.affected_endpoints_count} />
           </div>
+
+          <BlastRadiusVisualizer
+            symbols={report.impacted_symbols ?? []}
+            edges={report.impact_edges ?? []}
+            onInspectSymbol={onExploreGraph}
+          />
 
           <div className="reposcope-pr-report__grid">
             <ReportList

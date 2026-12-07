@@ -1,8 +1,5 @@
 """Build CandidateDataset from a persisted snapshot and publish recommendations."""
-import ast
-import json
 from pathlib import PurePosixPath
-import textwrap
 
 from sqlalchemy import select
 
@@ -13,11 +10,9 @@ from reposcope.models.edge import Edge as EdgeRow
 from reposcope.models.file import File
 from reposcope.models.repository_snapshot import RepositorySnapshot
 from reposcope.models.symbol import Symbol as SymbolRow
-from reposcope.parsing.python_complexity import COMPLEXITY_POLICY, _ComplexityVisitor
+from reposcope.parsing.chunk_metadata import extract_chunk_metadata
 from reposcope.recommendations.detectors import CandidateDataset, CandidateSymbol
 from reposcope.recommendations.pipeline import RecommendationsNotReady, publish_recommendations
-
-_SOURCE_SEPARATOR = "\n\n--- SOURCE ---\n"
 
 
 def _is_test_path(relative_path: str) -> bool:
@@ -30,37 +25,13 @@ def _is_test_path(relative_path: str) -> bool:
 
 def _extract_chunk_metrics(raw_text: str | None, kind: str) -> tuple[str | None, bool, int | None, str | None]:
     """Extract docstring and callable complexity from persisted chunk JSON+source."""
-    if not raw_text:
-        return None, False, None, None
-    docstring = None
-    doc_known = False
-    body = raw_text
-    if _SOURCE_SEPARATOR in raw_text:
-        header_raw, _, body = raw_text.partition(_SOURCE_SEPARATOR)
-        try:
-            header = json.loads(header_raw)
-            if isinstance(header, dict):
-                raw_doc = header.get("docstring")
-                if raw_doc is None or isinstance(raw_doc, str):
-                    docstring = raw_doc
-                    doc_known = True
-        except ValueError:
-            pass
-    if kind not in {"function", "method"}:
-        return docstring, doc_known, None, None
-    try:
-        cleaned = textwrap.dedent(body.replace("\r\n", "\n"))
-        module = ast.parse(cleaned)
-        if len(module.body) != 1 or not isinstance(
-            module.body[0], (ast.FunctionDef, ast.AsyncFunctionDef)
-        ):
-            return docstring, doc_known, None, None
-        visitor = _ComplexityVisitor()
-        for stmt in module.body[0].body:
-            visitor.visit(stmt)
-        return docstring, doc_known, visitor.total, COMPLEXITY_POLICY
-    except (SyntaxError, ValueError, TypeError, RecursionError):
-        return docstring, doc_known, None, None
+    extracted = extract_chunk_metadata(raw_text, kind)
+    return (
+        extracted.docstring,
+        extracted.docstring_known,
+        extracted.cyclomatic_complexity,
+        extracted.complexity_policy,
+    )
 
 
 def _derive_static_test_links(
