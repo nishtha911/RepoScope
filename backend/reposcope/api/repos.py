@@ -44,6 +44,7 @@ from reposcope.models import (
     Symbol,
 )
 
+from reposcope.parsing.chunk_metadata import extract_chunk_metadata
 from reposcope.retrieval.search_service import (
     run_repository_search, SearchNotFoundError, SearchNotReadyError, SearchResultError,
 )
@@ -722,17 +723,30 @@ def submit_pr_impact_feedback(
 def get_symbol_detail(symbol_id: PathID) -> SymbolDetailResponse:
     with SessionLocal() as session:
         row = session.execute(
-            select(Symbol, File.path).join(File, Symbol.file_id == File.id)
+            select(Symbol, File.path, Chunk.text)
+            .join(File, Symbol.file_id == File.id)
+            .outerjoin(Chunk, Chunk.symbol_id == Symbol.id)
             .where(Symbol.id == symbol_id)
         ).first()
         if row is None:
             raise HTTPException(status_code=404, detail="Symbol was not found")
-        symbol, path = row
-        return SymbolDetailResponse(id=symbol.id, file_id=symbol.file_id,
-            name=symbol.name, qualname=symbol.qualname or symbol.name,
-            kind=symbol.kind, file_path=path, start_line=symbol.start_line,
-            end_line=symbol.end_line, signature=None, docstring=None,
-            cyclomatic_complexity=None)
+        # Tolerate legacy 2-tuple mocks in boundary contract tests alongside live Chunk joins.
+        symbol, path, chunk_text = row if len(row) >= 3 else (row[0], row[1], None)
+        extracted = extract_chunk_metadata(chunk_text, symbol.kind)
+        return SymbolDetailResponse(
+            id=symbol.id,
+            file_id=symbol.file_id,
+            name=symbol.name,
+            qualname=symbol.qualname or symbol.name,
+            kind=symbol.kind,
+            file_path=path,
+            start_line=symbol.start_line,
+            end_line=symbol.end_line,
+            signature=extracted.signature,
+            docstring=extracted.docstring or None,
+            cyclomatic_complexity=extracted.cyclomatic_complexity,
+            source_code=extracted.source_code,
+        )
 
 
 @router.get("/symbols/{symbol_id}/neighbors", response_model=NeighborsResponse)

@@ -153,6 +153,11 @@ def test_pr_impact_computes_hunk_mapping_blast_radius_and_test_links():
     assert kw["files_changed_count"] == 1
     # compute (1) + 5 callers (10..14) + endpoint (20) + test_caller_0 (30) = 8 impacted (NOT untouched 2!)
     assert kw["impacted_symbols_count"] == 8
+    assert len(kw["impacted_symbols"]) == 8
+    assert kw["impacted_symbols"][0]["symbol_id"] == 1
+    assert kw["impacted_symbols"][0]["depth"] == 0
+    assert kw["impacted_symbols"][0]["weight"] == 1.0
+    assert len(kw["impact_edges"]) >= 6
     assert kw["affected_endpoints_count"] == 1
     assert kw["impacted_endpoints"][0]["route"] == "GET /items"
     assert kw["impacted_tests_count"] == 1

@@ -8,6 +8,23 @@ export type RiskLevel =
   | 'High'
   | 'Critical';
 
+export interface ImpactedSymbolItem {
+  symbol_id: number;
+  name: string;
+  file_path: string;
+  kind: string;
+  depth: number;
+  weight: number;
+  seed_symbol_id: number;
+  relationship_path: string[];
+}
+
+export interface ImpactEdgeItem {
+  source_id: number;
+  target_id: number;
+  kind: string;
+}
+
 export interface PRImpactReport {
   pr_url?: string | null;
   patch_name?: string | null;
@@ -22,6 +39,8 @@ export interface PRImpactReport {
   impacted_endpoints?: AffectedEndpointItem[];
   impacted_tests?: ImpactedTestItem[];
   missing_tests?: MissingTestItem[];
+  impacted_symbols?: ImpactedSymbolItem[];
+  impact_edges?: ImpactEdgeItem[];
 }
 
 export interface PRAnalysisHistoryItem extends PRImpactReport {

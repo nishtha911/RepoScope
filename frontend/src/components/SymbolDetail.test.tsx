@@ -19,6 +19,24 @@ const mockDetail: SymbolDetailResponse = {
   signature: 'def resolve_calls(self, ast_tree) -> list[Edge]:',
   docstring: 'Resolves call expressions to candidate symbol IDs.',
   cyclomatic_complexity: 4,
+  source_code:
+    'def resolve_calls(self, ast_tree) -> list[Edge]:\n    return self._collect(ast_tree)',
+};
+
+const mockNeighborDetail: SymbolDetailResponse = {
+  id: 204,
+  file_id: 14,
+  name: 'scan',
+  qualname: 'SymbolScanner.scan',
+  kind: 'method',
+  file_path: 'backend/reposcope/parsing/scanner.py',
+  start_line: 40,
+  end_line: 43,
+  signature: 'def scan(self, source: str) -> list[Symbol]:',
+  docstring: 'Scan Python AST declarations.',
+  cyclomatic_complexity: 2,
+  source_code:
+    'def scan(self, source: str) -> list[Symbol]:\n    tree = parse(source)\n    return extract(tree)',
 };
 
 const mockUpstream: Neighbor[] = [
@@ -75,9 +93,12 @@ function mockApiSuccess({
   downstream?: Neighbor[];
 } = {}) {
   const mockFetch = vi.fn().mockImplementation(async (url: string) => {
-    const parsed = new URL(url);
+    const parsed = new URL(url, 'http://localhost');
     if (parsed.pathname === `/api/symbols/${detail.id}`) {
       return new Response(JSON.stringify(detail), { status: 200 });
+    }
+    if (parsed.pathname === `/api/symbols/${mockNeighborDetail.id}`) {
+      return new Response(JSON.stringify(mockNeighborDetail), { status: 200 });
     }
     if (parsed.pathname === `/api/symbols/${detail.id}/neighbors`) {
       const dir = parsed.searchParams.get('dir');
@@ -229,5 +250,35 @@ describe('SymbolDetail', () => {
     });
     fireEvent.click(backBtn);
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows code definition snippet when hovering inspected symbol and neighbor symbol names', async () => {
+    mockApiSuccess();
+    mount({ symbolId: 101 });
+
+    const mainName = await screen.findByText('SymbolResolver.resolve_calls');
+    fireEvent.mouseEnter(mainName.parentElement!);
+
+    const mainPopover = await screen.findByRole('region', {
+      name: 'Code preview for SymbolResolver.resolve_calls',
+    });
+    expect(mainPopover).toHaveTextContent(
+      /143 \|\s+return self\._collect\(ast_tree\)/,
+    );
+
+    fireEvent.mouseLeave(mainName.parentElement!);
+
+    const neighborTrigger = screen.getByLabelText(
+      'Preview source snippet for SymbolScanner.scan',
+    );
+    fireEvent.mouseEnter(neighborTrigger.parentElement!);
+
+    const neighborPopover = await screen.findByRole('region', {
+      name: 'Code preview for SymbolScanner.scan',
+    });
+    expect(
+      await screen.findByText('backend/reposcope/parsing/scanner.py:L40–L43'),
+    ).toBeInTheDocument();
+    expect(neighborPopover).toHaveTextContent(/41 \|\s+tree = parse\(source\)/);
   });
 });
